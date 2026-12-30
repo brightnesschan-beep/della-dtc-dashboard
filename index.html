@@ -4,36 +4,36 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
-  <title>DELLA 独立站经营数据与问题诊断看板</title>
-  <meta name="description" content="DELLA Shopify DTC 高管经营数据监控、全渠道流量、Meta/Google/Bing 广告表现与自动问题诊断看板" />
-  <link rel="stylesheet" href="./static/css/style.css?v=1798614826" />
+  <title>DELLA &amp; BELLEZE 双品牌独立站高管决策看板</title>
+  <meta name="description" content="DELLA 与 BELLEZE 双品牌 Shopify DTC 经营核心指标、广告后贡献利润、综合 MER、月底预测、7因子波动归因与团队异常预警中心" />
+  <link rel="stylesheet" href="./static/css/style.css?v=20261230v2b" />
 </head>
 <body>
   <!-- Auth Gate Overlay -->
   <div id="authOverlay" class="auth-overlay hidden">
     <div class="auth-card">
       <div class="auth-brand">
-        <div class="brand-mark">DL</div>
+        <div class="brand-mark">D·B</div>
         <div>
-          <h1 class="auth-title">DELLA 独立站经营看板</h1>
-          <p class="auth-sub">Shopify DTC · 经营监控与问题诊断系统</p>
+          <h1 class="auth-title">DELLA &amp; BELLEZE 经营决策看板</h1>
+          <p class="auth-sub">双品牌 DTC · 利润 / MER / 预测 / 归因 / 预警中心</p>
         </div>
       </div>
       <form id="loginForm">
-        <label class="field-label" for="loginPassword">访问口令（只读查看或管理员口令）</label>
+        <label class="field-label" for="loginPassword">访问口令（端到端 AES-256-GCM 加密解锁）</label>
         <input
           id="loginPassword"
           type="password"
           class="input"
-          placeholder="请输入访问口令"
+          placeholder="请输入看板访问口令"
           autocomplete="current-password"
           required
         />
         <label class="checkbox-row">
           <input id="loginRemember" type="checkbox" checked />
-          <span>在此电脑记住登录状态（30 天）</span>
+          <span>在此设备记住登录状态（30 天）</span>
         </label>
-        <button id="loginSubmitBtn" type="submit" class="btn btn-primary btn-block">进入看板</button>
+        <button id="loginSubmitBtn" type="submit" class="btn btn-primary btn-block">解锁进入看板</button>
         <div id="loginError" class="auth-error hidden"></div>
       </form>
     </div>
@@ -44,156 +44,118 @@
     <header class="topbar">
       <div class="topbar-inner">
         <div class="topbar-left">
-          <div class="brand-mark">DL</div>
+          <div class="brand-mark" id="brandMarkBadge">D·B</div>
           <div>
-            <h1 class="app-title">DELLA 独立站经营与问题诊断看板</h1>
+            <h1 class="app-title" id="appTitle">DELLA &amp; BELLEZE 双品牌独立站高管决策看板</h1>
             <div class="app-meta">
               <span id="metaDateRange">美西闭日口径：加载中...</span>
               <span>·</span>
-              <span id="metaLastSync">最近刷新：—</span>
-              <span id="offlineBadge" class="tag warn hidden">离线快照模式</span>
+              <span id="metaLastSync">MCP 同步：—</span>
             </div>
           </div>
         </div>
 
         <div class="topbar-right">
-          <div class="window-segmented" id="windowSwitcher" role="group" aria-label="时间窗口">
-            <button class="window-btn" data-window="7d">近7天</button>
-            <button class="window-btn active" data-window="30d">近30天</button>
-            <button class="window-btn" data-window="mtd">本月MTD</button>
-            <button class="window-btn" data-window="90d">近90天</button>
-            <button class="window-btn" data-window="monthly">月度趋势</button>
+          <!-- Brand Switcher -->
+          <div class="brand-segmented" id="brandSwitcher" role="group" aria-label="品牌切换">
+            <button class="brand-btn active" data-brand="ALL">双品牌合并</button>
+            <button class="brand-btn" data-brand="DELLA">DELLA</button>
+            <button class="brand-btn" data-brand="BELLEZE">BELLEZE</button>
           </div>
 
-          <button id="btnRefresh" class="btn btn-primary hidden" title="触发企业 MCP 实时同步">
-            <span id="refreshBtnText">一键刷新</span>
+          <button id="btnOpenTargets" class="btn btn-primary btn-sm" title="在线自定义 DELLA 与 BELLEZE 本月经营目标并即时重算预测">
+            月度目标设置
           </button>
-
-          <div class="dropdown" id="exportDropdown">
-            <button id="btnExportMenu" class="btn">导出简报 ▾</button>
-            <div id="exportMenu" class="dropdown-menu hidden">
-              <button class="dropdown-item" id="btnExportOfflineHtml">
-                导出离线 HTML 快照
-                <small>单文件自包含图表，发微信/飞书离线即开</small>
-              </button>
-              <button class="dropdown-item" id="btnExportMarkdown">
-                导出高管简报 (Markdown)
-                <small>核心指标与红黄问题清单，便于汇报复制</small>
-              </button>
-            </div>
-          </div>
-
-          <button id="btnOpenSettings" class="btn" title="诊断阈值、数据源水位与 Webhook 设置">设置与状态</button>
-          <button id="btnThemeToggle" class="btn btn-ghost" title="切换深浅主题">深色</button>
-          <span id="roleBadge" class="role-tag">只读</span>
-          <button id="btnLogout" class="btn btn-ghost btn-sm hidden">退出</button>
+          <button id="btnExportMd" class="btn btn-sm" title="导出当前视图高管 Markdown 简报">导出简报</button>
+          <button id="btnOpenSettings" class="btn btn-sm" title="查看数据源水位与财务利润核算口径">数据源与口径</button>
+          <button id="btnThemeToggle" class="btn btn-ghost btn-sm" title="切换深浅主题">深色</button>
+          <span id="roleBadge" class="role-tag">AES-256 加密</span>
+          <button id="btnLogout" class="btn btn-ghost btn-sm">锁定</button>
         </div>
       </div>
     </header>
 
     <nav class="nav-bar" aria-label="看板导航">
       <div class="nav-inner" id="navTabs">
-        <button class="nav-tab active" data-tab="overview">经营总览</button>
+        <button class="nav-tab active" data-tab="overview">
+          经营决策首屏
+          <span id="navAlertBadge" class="nav-badge hidden">0</span>
+        </button>
         <button class="nav-tab" data-tab="ads">广告与归因</button>
-        <button class="nav-tab" data-tab="ops">
-          投手操作复盘
-          <span id="navOpsBadge" class="nav-badge hidden">0</span>
-        </button>
-        <button class="nav-tab" data-tab="traffic">流量与页面</button>
+        <button class="nav-tab" data-tab="funnel">漏斗与结账健康</button>
         <button class="nav-tab" data-tab="seo">SEO 自然搜索</button>
-        <button class="nav-tab" data-tab="extended">商品 · 渠道 · 地域</button>
-        <button class="nav-tab" data-tab="diagnostics">
-          问题诊断中心
-          <span id="navDiagBadge" class="nav-badge hidden">0</span>
-        </button>
+        <button class="nav-tab" data-tab="products">商品 · 库存 · 利润</button>
       </div>
     </nav>
 
     <main class="main-wrap">
-      <!-- Sync Progress Banner -->
-      <div id="syncProgressBanner" class="notice-banner hidden"></div>
-
       <!-- Intraday Today Pulse Strip -->
       <section id="pulseStrip" class="pulse-strip">
         <div class="pulse-left">
           <span class="pulse-label" id="pulseDateTag">今日盘中暂定 (PT)</span>
           <div class="pulse-metrics" id="pulseMetrics">
-            <span class="pulse-item">正在加载今日盘中数据...</span>
+            <span class="pulse-item">正在加载盘中状态...</span>
           </div>
         </div>
-        <div class="pulse-note" id="pulseNotice">仅展示已观测盘中花费，转化/ROAS 未成熟请以闭日数据复盘</div>
+        <div class="pulse-note" id="pulseNotice">盘中数据不含成熟转化/ROAS，经营决策请以闭日数据为准</div>
       </section>
 
       <!-- Tab Content Views -->
       <section id="tab-overview" class="tab-view"></section>
       <section id="tab-ads" class="tab-view hidden"></section>
-      <section id="tab-ops" class="tab-view hidden"></section>
-      <section id="tab-traffic" class="tab-view hidden"></section>
+      <section id="tab-funnel" class="tab-view hidden"></section>
       <section id="tab-seo" class="tab-view hidden"></section>
-      <section id="tab-extended" class="tab-view hidden"></section>
-      <section id="tab-diagnostics" class="tab-view hidden"></section>
+      <section id="tab-products" class="tab-view hidden"></section>
     </main>
   </div>
 
-  <!-- Settings & Source Health Drawer -->
+  <!-- Target Editor Drawer -->
+  <div id="targetsDrawer" class="drawer-backdrop hidden">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <div>
+          <h3 class="panel-title" style="margin:0;">月度目标配置（2026-12）</h3>
+          <div class="panel-sub">修改后保存在本机浏览器，所有达成率与月底预测即时重算</div>
+        </div>
+        <button id="btnCloseTargets" class="btn btn-ghost btn-sm">关闭 ✕</button>
+      </div>
+      <div class="drawer-body">
+        <form id="targetsForm">
+          <div class="drawer-section">
+            <h4>DELLA 独立站月度目标</h4>
+            <div class="form-grid" id="dellaTargetsGrid"></div>
+          </div>
+          <div class="drawer-section">
+            <h4>BELLEZE 独立站月度目标</h4>
+            <div class="form-grid" id="bellezeTargetsGrid"></div>
+          </div>
+          <div style="display:flex; gap:10px; flex-wrap:wrap; margin-top:8px;">
+            <button type="submit" class="btn btn-primary">保存并重算看板</button>
+            <button type="button" id="btnResetTargets" class="btn">恢复默认基准目标</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Source Health & Methodology Drawer -->
   <div id="settingsDrawer" class="drawer-backdrop hidden">
     <div class="drawer-panel">
       <div class="drawer-header">
         <div>
-          <h3 class="panel-title" style="margin:0;">系统状态、诊断阈值与告警通知</h3>
-          <div class="panel-sub" id="drawerRoleHint">数据源水位与自动更新策略</div>
+          <h3 class="panel-title" style="margin:0;">数据源水位与财务核算口径</h3>
+          <div class="panel-sub">全部数据实时拉取自 Enterprise Data MCP（含利润权限）</div>
         </div>
         <button id="btnCloseSettings" class="btn btn-ghost btn-sm">关闭 ✕</button>
       </div>
       <div class="drawer-body">
         <div class="drawer-section">
-          <h4>数据源最新水位（美西 PT）</h4>
-          <div id="sourceHealthGrid" class="watermark-grid"></div>
+          <h4>财务口径说明（广告后贡献利润 &amp; 保本 MER）</h4>
+          <div id="methodologyBox" class="method-box"></div>
         </div>
-
-        <div class="drawer-section" id="thresholdsSection">
-          <h4>自动诊断阈值设置（修改后即时重算问题清单）</h4>
-          <form id="thresholdsForm">
-            <div class="form-grid" id="thresholdsGrid"></div>
-            <div style="margin-top:12px; display:flex; gap:8px;">
-              <button type="submit" id="btnSaveThresholds" class="btn btn-primary btn-sm">保存阈值并重算</button>
-            </div>
-          </form>
-        </div>
-
-        <div class="drawer-section hidden" id="webhookSection">
-          <h4>飞书 / 企微 / Slack 异常播报 Webhook</h4>
-          <form id="webhookForm">
-            <div class="form-row">
-              <label class="field-label" for="whProvider">推送平台</label>
-              <select id="whProvider" class="input">
-                <option value="feishu">飞书机器人 (Feishu)</option>
-                <option value="wecom">企业微信机器人 (WeCom)</option>
-                <option value="slack">Slack / 通用 Webhook</option>
-              </select>
-            </div>
-            <div class="form-row">
-              <label class="field-label" for="whUrl">Webhook URL</label>
-              <input id="whUrl" type="url" class="input" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
-            </div>
-            <label class="checkbox-row" style="margin:8px 0;">
-              <input id="whEnabled" type="checkbox" />
-              <span>开启每日闭日同步后自动推送经营与异常摘要</span>
-            </label>
-            <label class="checkbox-row" style="margin:6px 0 12px;">
-              <input id="whOnlyCritical" type="checkbox" />
-              <span>仅在存在 🔴 高危问题时发送推送</span>
-            </label>
-            <div style="display:flex; gap:8px; flex-wrap:wrap;">
-              <button type="submit" class="btn btn-primary btn-sm">保存 Webhook</button>
-              <button type="button" id="btnTestWebhook" class="btn btn-sm">发送测试通知</button>
-            </div>
-          </form>
-        </div>
-
         <div class="drawer-section">
-          <h4>最近同步记录</h4>
-          <div id="syncRunsList" class="table-wrap"></div>
+          <h4>各数据源最新闭日水位（美西 PT）</h4>
+          <div id="sourceHealthGrid" class="watermark-grid"></div>
         </div>
       </div>
     </div>
@@ -202,7 +164,7 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="./static/vendor/echarts.min.js"></script>
-  <script>window.__STATIC_PAGES_CONFIG__ = {"dataBase": "./data", "defaultWindow": "30d", "buildId": "2026-12-28_1798614826"};</script>
-  <script src="./static/js/app.js?v=1798614826"></script>
+  <script>window.__STATIC_PAGES_CONFIG__ = {"dataFile": "./data/dashboard_dual_v2.enc.json", "buildId": "2026-12-30-v2b"};</script>
+  <script src="./static/js/app.js?v=20261230v2b"></script>
 </body>
 </html>
