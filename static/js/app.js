@@ -1,36 +1,50 @@
 /* ==========================================================================
-   DELLA & BELLEZE Dual-Brand DTC Executive Dashboard — Frontend Controller
-   100% Self-Hosted, AES-256-GCM Encrypted Data, Interactive Targets & Alerts
+   DELLA & BELLEZE Dual-Brand DTC Executive Decision Center (v4)
+   6 Executive Screens + 2 Deep Playbook Tabs | AES-256-GCM Encrypted | PT Aligned
    ========================================================================== */
 (function () {
   "use strict";
 
   const STATIC_CFG = window.__STATIC_PAGES_CONFIG__ || { dataFile: "./data/dashboard_dual_v2.enc.json" };
   const SESSION_KEY = "della_belleze_auth_v2";
-  const TARGETS_KEY = "della_belleze_targets_v2";
-  const ALERT_STATUS_KEY = "della_belleze_alert_status_v2";
+  const TARGETS_KEY = "della_belleze_targets_v4";
+  const ALERT_STATUS_KEY = "della_belleze_alert_status_v4";
+  const FOLLOWUP_KEY = "della_belleze_followups_v4";
   const PROJECTS_KEY = "della_belleze_opt_projects_v3";
   const THEME_KEY = "della_belleze_theme_v2";
 
   const state = {
     brand: "ALL", // "ALL" | "DELLA" | "BELLEZE"
+    preset: "mtd", // "today" | "yesterday" | "last7" | "last14" | "last30" | "mtd" | "lastmonth" | "custom"
+    customStart: "2026-12-22",
+    customEnd: "2026-12-28",
     activeTab: "overview",
-    attrWindow: "7d", // "7d" | "daily"
-    alertPrioFilter: "ALL", // "ALL" | "P0" | "P1" | "P2"
-    alertOwnerFilter: "ALL", // "ALL" | "运营" | "广告" | "SEO"
+    // Screen 3 (Omnichannel)
+    chBrand: "DELLA",
+    chView: "shopify", // "shopify" | "align_attribuly" | "platform"
+    chWindow: "mtd", // "d29" | "d28" | "7d" | "14d" | "mtd" | "nov"
+    expandedCh: {},
+    // Screen 4 (Alerts)
+    alertCatFilter: "ALL",
+    alertPrioFilter: "ALL",
+    expandedAlerts: {},
+    // Screen 5 (Products)
+    prodRankMode: "sales_top20", // sales_top20 | profit_top20 | growth_top20 | decline_top20 | ad_top20 | loss_top20 | high_cvr_low_traffic | high_sales_low_stock | weekly_matrix
     prodStrategyFilter: "ALL",
     prodSearch: "",
-    prodSort: "mtd_sales",
+    // Screen 6 (Growth)
+    growthBrand: "DELLA",
+    // Tab 7 (DELLA Selection)
+    selSubTab: "video",
+    // Tab 8 (Tracker)
     trackerRoleFilter: "ALL",
     trackerStatusFilter: "ALL",
-    selSubTab: "video",
-    campOnlyBad: false,
-    expandedAlerts: {},
     expandedProjects: {},
+    // Persisted stores
     raw: null,
-    passphrase: null,
     customTargets: {},
     alertStatuses: {},
+    followups: [],
     customProjects: { added: [], overrides: {}, deleted: [] },
     charts: {},
   };
@@ -48,10 +62,27 @@
     if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
     const num = Number(v);
     const sign = num < 0 ? "-" : "";
-    return sign + "$" + Math.abs(num).toLocaleString("en-US", {
-      minimumFractionDigits: digits,
-      maximumFractionDigits: digits,
-    });
+    return (
+      sign +
+      "$" +
+      Math.abs(num).toLocaleString("en-US", {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      })
+    );
+  };
+  const fmtSignedUSD = (v, digits = 0) => {
+    if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+    const num = Number(v);
+    const sign = num > 0 ? "+" : num < 0 ? "-" : "";
+    return (
+      sign +
+      "$" +
+      Math.abs(num).toLocaleString("en-US", {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      })
+    );
   };
   const fmtInt = (v) => {
     if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
@@ -74,14 +105,29 @@
     return Number(cur) - Number(prev);
   };
 
+  function cmpSpan(val, { type = "pct", invertGood = false, digits = 1 } = {}) {
+    if (val === null || val === undefined || Number.isNaN(Number(val))) {
+      return `<strong class="cmp-flat">—</strong>`;
+    }
+    const n = Number(val);
+    const thresh = type === "pp" ? 0.05 : 0.3;
+    let cls = "cmp-flat";
+    if (Math.abs(n) >= thresh) {
+      const good = invertGood ? n < 0 : n > 0;
+      cls = good ? "cmp-up" : "cmp-down";
+    }
+    const sign = n > 0 ? "+" : "";
+    const suf = type === "pp" ? "pp" : "%";
+    return `<strong class="${cls}">${sign}${n.toFixed(digits)}${suf}</strong>`;
+  }
+
   function deltaBadge(val, { type = "pct", invertGood = false, digits = 1 } = {}) {
     if (val === null || val === undefined || Number.isNaN(Number(val))) {
       return `<span class="delta flat">—</span>`;
     }
     const n = Number(val);
     const thresh = type === "pp" ? 0.05 : 0.3;
-    let cls = "flat";
-    let dot = "⚪";
+    let cls = "flat", dot = "⚪";
     if (Math.abs(n) >= thresh) {
       const good = invertGood ? n < 0 : n > 0;
       cls = good ? "up" : "down";
@@ -98,6 +144,30 @@
     el.classList.remove("hidden");
     clearTimeout(el._t);
     el._t = setTimeout(() => el.classList.add("hidden"), ms);
+  }
+
+  // ---------- Live PT Clock ----------
+  function startPtClock() {
+    const update = () => {
+      const el = $("ptClock");
+      if (!el) return;
+      try {
+        const now = new Date();
+        const fmt = new Intl.DateTimeFormat("zh-CN", {
+          timeZone: "America/Los_Angeles",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        }).format(now);
+        el.textContent = `美西 PT ${fmt}`;
+      } catch {
+        el.textContent = "美西 PT (America/Los_Angeles)";
+      }
+    };
+    update();
+    setInterval(update, 30000);
   }
 
   // ---------- Theme & ECharts ----------
@@ -119,812 +189,692 @@
       cobalt: dark ? "#3b82f6" : "#1d4ed8",
       violet: dark ? "#a78bfa" : "#7c3aed",
       green: dark ? "#10b981" : "#059669",
-      amber: "#d97706",
-      red: dark ? "#ef4444" : "#dc2626",
-      teal: "#0d9488",
+      amber: dark ? "#f59e0b" : "#d97706",
+      red: dark ? "#f87171" : "#dc2626",
+      teal: dark ? "#2dd4bf" : "#0d9488",
     };
   }
-  function mountChart(domId, option) {
-    const el = $(domId);
-    if (!el || typeof window.echarts === "undefined") return;
-    if (state.charts[domId]) {
-      try { state.charts[domId].dispose(); } catch {}
-    }
-    const inst = window.echarts.init(el);
-    inst.setOption(option, true);
-    state.charts[domId] = inst;
+  function disposeCharts() {
+    Object.values(state.charts).forEach((ch) => { try { ch.dispose(); } catch {} });
+    state.charts = {};
+  }
+  function mountChart(id, option) {
+    const el = $(id);
+    if (!el || typeof echarts === "undefined") return;
+    if (state.charts[id]) { try { state.charts[id].dispose(); } catch {} }
+    const inst = echarts.init(el);
+    inst.setOption(option);
+    state.charts[id] = inst;
   }
   window.addEventListener("resize", () => {
-    Object.values(state.charts).forEach((c) => { try { c.resize(); } catch {} });
+    Object.values(state.charts).forEach((ch) => { try { ch.resize(); } catch {} });
   });
 
-  // ---------- AES-256-GCM Decryption ----------
+  // ---------- WebCrypto AES-256-GCM Decryption ----------
   function b64ToBytes(b64) {
     const bin = atob(b64);
-    const arr = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-    return arr;
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
   }
-
-  async function decryptBundle(bundle, passphrase) {
-    if (!bundle || !bundle.ct) throw new Error("数据包格式无效");
-    if (!window.crypto || !window.crypto.subtle) {
-      throw new Error("当前浏览器上下文不支持 WebCrypto 解密（请使用 HTTPS 或 localhost 访问）");
-    }
+  async function decryptPayload(bundle, passphrase) {
     const enc = new TextEncoder();
-    const keyMat = await window.crypto.subtle.importKey(
-      "raw", enc.encode(passphrase), { name: "PBKDF2" }, false, ["deriveKey"]
-    );
-    const aesKey = await window.crypto.subtle.deriveKey(
-      {
-        name: "PBKDF2",
-        salt: b64ToBytes(bundle.salt),
-        iterations: Number(bundle.iter || 100000),
-        hash: "SHA-256",
-      },
+    const keyMat = await crypto.subtle.importKey("raw", enc.encode(passphrase), { name: "PBKDF2" }, false, ["deriveKey"]);
+    const aesKey = await crypto.subtle.deriveKey(
+      { name: "PBKDF2", salt: b64ToBytes(bundle.salt), iterations: bundle.iter || 100000, hash: "SHA-256" },
       keyMat,
       { name: "AES-GCM", length: 256 },
       false,
       ["decrypt"]
     );
-    try {
-      const plain = await window.crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: b64ToBytes(bundle.iv) },
-        aesKey,
-        b64ToBytes(bundle.ct)
-      );
-      return JSON.parse(new TextDecoder().decode(plain));
-    } catch {
-      throw new Error("访问口令不正确，请重试");
-    }
+    const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64ToBytes(bundle.iv) }, aesKey, b64ToBytes(bundle.ct));
+    return JSON.parse(new TextDecoder().decode(plain));
   }
 
-  async function fetchAndDecrypt(passphrase) {
-    const ver = STATIC_CFG.buildId ? `?v=${encodeURIComponent(STATIC_CFG.buildId)}` : "";
-    const res = await fetch(`${STATIC_CFG.dataFile}${ver}`, { cache: "no-cache" });
-    if (!res.ok) throw new Error(`加密数据加载失败 (HTTP ${res.status})`);
-    const bundle = await res.json();
-    return decryptBundle(bundle, passphrase);
-  }
-
-  // ---------- Custom Targets & Alert Status Storage ----------
-  function loadLocalPrefs() {
+  // ---------- Persistence ----------
+  function loadLocalStores() {
+    try { state.customTargets = JSON.parse(localStorage.getItem(TARGETS_KEY) || "{}"); } catch { state.customTargets = {}; }
+    try { state.alertStatuses = JSON.parse(localStorage.getItem(ALERT_STATUS_KEY) || "{}"); } catch { state.alertStatuses = {}; }
+    try { state.followups = JSON.parse(localStorage.getItem(FOLLOWUP_KEY) || "[]"); } catch { state.followups = []; }
     try {
-      const t = localStorage.getItem(TARGETS_KEY);
-      if (t) state.customTargets = JSON.parse(t);
-    } catch {}
-    try {
-      const a = localStorage.getItem(ALERT_STATUS_KEY);
-      if (a) state.alertStatuses = JSON.parse(a);
-    } catch {}
-    try {
-      const p = localStorage.getItem(PROJECTS_KEY);
-      if (p) state.customProjects = JSON.parse(p);
+      const p = JSON.parse(localStorage.getItem(PROJECTS_KEY) || "null");
+      if (p && typeof p === "object") state.customProjects = p;
     } catch {}
   }
-
-  function getBrandTargets(br) {
-    const def = state.raw.brands[br].default_targets;
-    const ov = state.customTargets[br] || {};
-    return { ...def, ...ov };
+  function saveFollowups() {
+    try { localStorage.setItem(FOLLOWUP_KEY, JSON.stringify(state.followups)); } catch {}
   }
-
+  function saveProjectsStore() {
+    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(state.customProjects)); } catch {}
+  }
+  function getBrandTargets(brand) {
+    const def = state.raw.default_targets[brand];
+    const cus = state.customTargets[brand] || {};
+    return { ...def, ...cus };
+  }
   function getCombinedTargets() {
     const dt = getBrandTargets("DELLA");
     const bt = getBrandTargets("BELLEZE");
-    const ns = Number(dt.net_sales) + Number(bt.net_sales);
-    const ord = Number(dt.orders) + Number(bt.orders);
-    const ad = Number(dt.ad_spend) + Number(bt.ad_spend);
-    const cp = Number(dt.contrib_profit) + Number(bt.contrib_profit);
-    // Weighted averages for ratio targets
-    const cvr = (Number(dt.cvr_pct) * Number(dt.net_sales) + Number(bt.cvr_pct) * Number(bt.net_sales)) / (ns || 1);
-    const org = (Number(dt.organic_share_pct) * Number(dt.net_sales) + Number(bt.organic_share_pct) * Number(bt.net_sales)) / (ns || 1);
+    const ns = dt.net_sales + bt.net_sales;
+    const ad = dt.ad_spend + bt.ad_spend;
+    const pr = dt.contrib_profit + bt.contrib_profit;
+    const ord = dt.orders + bt.orders;
     return {
       net_sales: ns,
-      orders: ord,
+      contrib_profit: pr,
+      contrib_margin_pct: ns > 0 ? (pr / ns) * 100 : 0,
       ad_spend: ad,
-      contrib_profit: cp,
-      contrib_margin_pct: ns ? (cp / ns) * 100 : 0,
-      mer: ad ? ns / ad : 0,
-      cvr_pct: cvr,
-      aov: ord ? ns / ord : 0,
-      organic_share_pct: org,
+      ad_ratio_pct: ns > 0 ? (ad / ns) * 100 : 0,
+      mer: ad > 0 ? ns / ad : 0,
+      orders: ord,
+      aov: ord > 0 ? ns / ord : 0,
     };
   }
-
   function hasCustomTargets() {
     return Object.keys(state.customTargets.DELLA || {}).length > 0 || Object.keys(state.customTargets.BELLEZE || {}).length > 0;
   }
 
-  // ---------- Unified Active View (ALL / DELLA / BELLEZE) ----------
-  function sumWindow(dObj, bObj) {
-    const ns = dObj.net_sales + bObj.net_sales;
-    const ord = dObj.orders + bObj.orders;
-    const ad = dObj.ad_spend + bObj.ad_spend;
-    const cp = dObj.contrib_profit + bObj.contrib_profit;
-    const sess = dObj.sessions + bObj.sessions;
-    const atc = dObj.atc_sessions + bObj.atc_sessions;
-    const bchk = dObj.begin_checkout_sessions + bObj.begin_checkout_sessions;
-    const purS = dObj.purchase_sessions + bObj.purchase_sessions;
-    const orgRev = (dObj.organic_revenue || 0) + (bObj.organic_revenue || 0);
-    // Estimate combined attributed total cleanly from each brand's share
-    const dAttrTot = dObj.organic_share_pct > 0 ? (dObj.organic_revenue || 0) / (dObj.organic_share_pct / 100) : dObj.net_sales;
-    const bAttrTot = bObj.organic_share_pct > 0 ? (bObj.organic_revenue || 0) / (bObj.organic_share_pct / 100) : bObj.net_sales;
-    const combAttrTot = dAttrTot + bAttrTot;
-    return {
-      net_sales: ns,
-      orders: ord,
-      aov: ord ? ns / ord : 0,
-      ad_spend: ad,
-      google_spend: dObj.google_spend + bObj.google_spend,
-      google_clicks: dObj.google_clicks + bObj.google_clicks,
-      meta_spend: dObj.meta_spend + bObj.meta_spend,
-      meta_clicks: dObj.meta_clicks + bObj.meta_clicks,
-      bing_spend: dObj.bing_spend + bObj.bing_spend,
-      pinterest_spend: (dObj.pinterest_spend || 0) + (bObj.pinterest_spend || 0),
-      contrib_profit: cp,
-      contrib_margin_pct: ns ? (cp / ns) * 100 : 0,
-      mer: ad ? ns / ad : null,
-      sessions: sess,
-      atc_sessions: atc,
-      atc_rate_pct: sess ? (atc / sess) * 100 : 0,
-      begin_checkout_sessions: bchk,
-      purchase_sessions: purS,
-      checkout_comp_pct: bchk ? (purS / bchk) * 100 : null,
-      cvr_pct: sess ? (ord / sess) * 100 : 0,
-      gsc_clicks: (dObj.gsc_clicks || 0) + (bObj.gsc_clicks || 0),
-      organic_revenue: orgRev,
-      organic_share_pct: combAttrTot ? (orgRev / combAttrTot) * 100 : 0,
-    };
+  // ---------- Unified PT Date Engine (8 Presets + 4 Comparisons!) ----------
+  function shiftDateStr(dayStr, deltaDays) {
+    const dt = new Date(dayStr + "T12:00:00Z");
+    dt.setUTCDate(dt.getUTCDate() + deltaDays);
+    return dt.toISOString().slice(0, 10);
+  }
+  function daysBetween(s, e) {
+    const a = new Date(s + "T12:00:00Z").getTime();
+    const b = new Date(e + "T12:00:00Z").getTime();
+    return Math.max(1, Math.round((b - a) / 86400000) + 1);
   }
 
-  function getActiveView() {
-    const D = state.raw.brands.DELLA;
-    const B = state.raw.brands.BELLEZE;
-    if (state.brand === "DELLA") {
-      return {
-        isCombined: false,
-        brandKey: "DELLA",
-        label: "DELLA 独立站 (dellahome.com)",
-        targets: getBrandTargets("DELLA"),
-        kpis: D.kpis,
-        profit: D.profit,
-        attribution_factors: D.attribution_factors,
-        alerts: D.alerts,
-        daily: D.daily,
-        monthly: D.monthly,
-        attribuly_mtd: D.attribuly_mtd,
-        ga4_channels_7d: D.ga4_channels_7d,
-        ga4_pdp_atc_7d: D.ga4_pdp_atc_7d,
-        campaigns: D.campaigns,
-        inventory: D.inventory,
-        seo: D.seo,
-        checkout_health: D.checkout_health,
-      };
+  function resolveDateRange() {
+    const p = state.preset;
+    if (p === "today") return { preset: p, label: "今日实时 (2026-12-30 PT 盘中)", start: "2026-12-30", end: "2026-12-30", days: 1, isRealtime: true };
+    if (p === "yesterday") return { preset: p, label: "昨日闭日 (2026-12-29 PT)", start: "2026-12-29", end: "2026-12-29", days: 1, isRealtime: false };
+    if (p === "last7") return { preset: p, label: "近7天 (12/22–12/28 全源闭日)", start: "2026-12-22", end: "2026-12-28", days: 7, isRealtime: false };
+    if (p === "last14") return { preset: p, label: "近14天 (12/15–12/28 全源闭日)", start: "2026-12-15", end: "2026-12-28", days: 14, isRealtime: false };
+    if (p === "last30") return { preset: p, label: "近30天 (11/29–12/28 全源闭日)", start: "2026-11-29", end: "2026-12-28", days: 30, isRealtime: false };
+    if (p === "lastmonth") return { preset: p, label: "上月全月 (2026-11-01 ~ 11-30)", start: "2026-11-01", end: "2026-11-30", days: 30, isRealtime: false };
+    if (p === "custom") {
+      const s = state.customStart <= state.customEnd ? state.customStart : state.customEnd;
+      const e = state.customStart <= state.customEnd ? state.customEnd : state.customStart;
+      return { preset: p, label: `自定义 (${s} ~ ${e})`, start: s, end: e, days: daysBetween(s, e), isRealtime: false };
     }
-    if (state.brand === "BELLEZE") {
-      return {
-        isCombined: false,
-        brandKey: "BELLEZE",
-        label: "BELLEZE 独立站 (belleze.com)",
-        targets: getBrandTargets("BELLEZE"),
-        kpis: B.kpis,
-        profit: B.profit,
-        attribution_factors: B.attribution_factors,
-        alerts: B.alerts,
-        daily: B.daily,
-        monthly: B.monthly,
-        attribuly_mtd: B.attribuly_mtd,
-        ga4_channels_7d: B.ga4_channels_7d,
-        ga4_pdp_atc_7d: B.ga4_pdp_atc_7d,
-        campaigns: B.campaigns,
-        inventory: B.inventory,
-        seo: B.seo,
-        checkout_health: B.checkout_health,
-      };
-    }
+    // Default: mtd
+    return { preset: "mtd", label: "本月累计 (2026-12-01 ~ 12-29)", start: "2026-12-01", end: "2026-12-29", days: 29, isRealtime: false };
+  }
 
-    // Combined ALL (DELLA + BELLEZE)
-    const mtd = sumWindow(D.kpis.mtd, B.kpis.mtd);
-    const d28 = sumWindow(D.kpis.d28, B.kpis.d28);
-    const d27 = sumWindow(D.kpis.d27, B.kpis.d27);
-    const w7 = sumWindow(D.kpis.w7, B.kpis.w7);
-    const w7_prev = sumWindow(D.kpis.w7_prev, B.kpis.w7_prev);
+  function sumDays(rows, start, end, brand) {
+    const sub = rows.filter((r) => r.day >= start && r.day <= end);
+    const fullAdDays = sub.filter((r) => r.ad_complete);
+    let orders = 0, gross = 0, disc = 0, ret = 0, preRet = 0, net = 0, total = 0;
+    let gSp = 0, gHas = false, mSp = 0, mHas = false, bSp = 0, bHas = false;
+    let gaSess = 0, gaAtc = 0, gaPur = 0;
+    // Closed-ad aligned subset (so MER & ad ratio never artificially skew if 12-29 Google Ads is syncing!)
+    let alignedNet = 0, alignedPreRet = 0, alignedAd = 0;
 
-    // Exact Attribuly MTD combined organic share
-    const totAttrMtd = (D.attribuly_mtd.total_revenue || 0) + (B.attribuly_mtd.total_revenue || 0);
-    const orgAttrMtd = (D.attribuly_mtd.organic_revenue || 0) + (B.attribuly_mtd.organic_revenue || 0);
-    mtd.organic_revenue = orgAttrMtd;
-    mtd.organic_share_pct = totAttrMtd ? (orgAttrMtd / totAttrMtd) * 100 : 0;
-
-    // Sales-weighted pre-ad margin & break-even MER
-    const preAdSum = D.kpis.mtd.net_sales * (D.profit.pre_ad_margin_pct / 100) + B.kpis.mtd.net_sales * (B.profit.pre_ad_margin_pct / 100);
-    const combPreAdPct = mtd.net_sales ? (preAdSum / mtd.net_sales) * 100 : 27.5;
-    const combBreakeven = combPreAdPct > 0 ? 100 / combPreAdPct : 3.65;
-
-    // Combined daily series (Dec + Nov)
-    const bDayMap = {};
-    B.daily.forEach((r) => { bDayMap[r.day] = r; });
-    const daily = D.daily.map((dr) => {
-      const br = bDayMap[dr.day];
-      if (!br) return dr;
-      const ns = dr.net_sales + br.net_sales;
-      const ad = dr.ad_spend + br.ad_spend;
-      const cp = dr.contrib_profit + br.contrib_profit;
-      const ord = dr.orders + br.orders;
-      const sess = dr.sessions + br.sessions;
-      const atc = dr.atc_sessions + br.atc_sessions;
-      const bchk = dr.begin_checkout_sessions + br.begin_checkout_sessions;
-      const pur = dr.purchase_sessions + br.purchase_sessions;
-      return {
-        day: dr.day,
-        net_sales: ns,
-        orders: ord,
-        aov: ord ? ns / ord : 0,
-        ad_spend: ad,
-        google_spend: dr.google_spend + br.google_spend,
-        meta_spend: dr.meta_spend + br.meta_spend,
-        bing_spend: dr.bing_spend + br.bing_spend,
-        pinterest_spend: (dr.pinterest_spend || 0) + (br.pinterest_spend || 0),
-        contrib_profit: cp,
-        contrib_margin_pct: ns ? (cp / ns) * 100 : 0,
-        mer: ad ? ns / ad : null,
-        sessions: sess,
-        atc_sessions: atc,
-        atc_rate_pct: sess ? (atc / sess) * 100 : 0,
-        begin_checkout_sessions: bchk,
-        purchase_sessions: pur,
-        checkout_comp_pct: bchk ? (pur / bchk) * 100 : null,
-        cvr_pct: sess ? (ord / sess) * 100 : 0,
-        gsc_clicks: dr.gsc_clicks !== null && br.gsc_clicks !== null ? dr.gsc_clicks + br.gsc_clicks : null,
-        gsc_impressions: dr.gsc_impressions !== null && br.gsc_impressions !== null ? dr.gsc_impressions + br.gsc_impressions : null,
-      };
-    });
-
-    // Combined monthly series
-    const bMonMap = {};
-    B.monthly.forEach((m) => { bMonMap[m.month] = m; });
-    const monthly = D.monthly.map((dm) => {
-      const bm = bMonMap[dm.month] || { net_sales: 0, orders: 0, google_spend: 0, meta_spend: 0, bing_spend: 0, pinterest_spend: 0, total_ad_spend: 0, sessions: 0, gsc_clicks: 0 };
-      const ns = dm.net_sales + bm.net_sales;
-      const ad = dm.total_ad_spend + bm.total_ad_spend;
-      const ord = dm.orders + bm.orders;
-      const sess = dm.sessions + bm.sessions;
-      return {
-        month: dm.month,
-        net_sales: ns,
-        orders: ord,
-        aov: ord ? ns / ord : 0,
-        google_spend: dm.google_spend + bm.google_spend,
-        meta_spend: dm.meta_spend + bm.meta_spend,
-        bing_spend: dm.bing_spend + bm.bing_spend,
-        pinterest_spend: (dm.pinterest_spend || 0) + (bm.pinterest_spend || 0),
-        total_ad_spend: ad,
-        mer: ad ? ns / ad : null,
-        sessions: sess,
-        cvr_pct: sess ? (ord / sess) * 100 : 0,
-        gsc_clicks: (dm.gsc_clicks || 0) + (bm.gsc_clicks || 0),
-      };
-    });
-
-    // Combined 7 attribution factors with DELLA + BELLEZE split
-    function combineFactors(mode) {
-      const df = D.attribution_factors[mode];
-      const bf = B.attribution_factors[mode];
-      const cur = mode === "7d" ? w7 : d28;
-      const prev = mode === "7d" ? w7_prev : d27;
-      return df.map((item, idx) => {
-        const bItem = bf[idx];
-        let cVal, pVal, dPct = null, dPp = null, detail = "";
-        if (item.key === "google_ads_traffic" || item.key === "meta_ads_traffic" || item.key === "seo_organic_traffic") {
-          cVal = (item.current || 0) + (bItem.current || 0);
-          pVal = (item.previous || 0) + (bItem.previous || 0);
-          dPct = pctDelta(cVal, pVal);
-          detail = `DELLA ${fmtInt(item.current)} / BELLEZE ${fmtInt(bItem.current)}`;
-        } else if (item.key === "pdp_atc_rate") {
-          cVal = cur.atc_rate_pct;
-          pVal = prev.atc_rate_pct;
-          dPp = ppDelta(cVal, pVal);
-          detail = `合并加购会话 ${fmtInt(cur.atc_sessions)} / 总会话 ${fmtInt(cur.sessions)}`;
-        } else if (item.key === "checkout_comp_rate") {
-          if (mode === "daily" && bItem.anomaly_flag) {
-            cVal = item.current;
-            pVal = item.previous;
-            dPp = ppDelta(cVal, pVal);
-            detail = `DELLA ${fmtPct(item.current, 1)}；BELLEZE 12-28 GA4 begin_checkout 异常（见 P0 预警）`;
-          } else {
-            cVal = cur.checkout_comp_pct;
-            pVal = prev.checkout_comp_pct;
-            dPp = ppDelta(cVal, pVal);
-            detail = `合并结账完成 ${fmtInt(cur.purchase_sessions)} / ${fmtInt(cur.begin_checkout_sessions)}`;
-          }
-        } else if (item.key === "aov") {
-          cVal = cur.aov;
-          pVal = prev.aov;
-          dPct = pctDelta(cVal, pVal);
-          detail = `DELLA ${fmtUSD(item.current, 0)} / BELLEZE ${fmtUSD(bItem.current, 0)}`;
-        } else {
-          // hero_sku_avail
-          const totChk = D.inventory.hero_checked + B.inventory.hero_checked;
-          const totIn = D.inventory.hero_in_stock + B.inventory.hero_in_stock;
-          cVal = totChk ? (totIn / totChk) * 100 : 100;
-          pVal = 100;
-          dPp = ppDelta(cVal, 100);
-          const totRisk = D.inventory.ads_stock_risks.length + B.inventory.ads_stock_risks.length;
-          detail = `双品牌 Top 40 主推 ${totIn}/${totChk} 有货 · 广告缺货/低库存引流风险 ${totRisk} 款`;
-        }
-        return {
-          ...item,
-          current: cVal,
-          previous: pVal,
-          delta_pct: dPct,
-          delta_pp: dPp,
-          detail,
-          della_item: item,
-          belleze_item: bItem,
-        };
-      });
-    }
-
-    // Merge alerts sorted by P0 -> P1 -> P2
-    const prioOrd = { P0: 0, P1: 1, P2: 2 };
-    const alerts = [...D.alerts, ...B.alerts].sort((a, b) => (prioOrd[a.priority] ?? 9) - (prioOrd[b.priority] ?? 9));
-
-    // Merge Attribuly channels
-    const chMap = {};
-    [...D.attribuly_mtd.channels, ...B.attribuly_mtd.channels].forEach((c) => {
-      if (!chMap[c.channel]) chMap[c.channel] = { channel: c.channel, revenue: 0, orders: 0, spend: 0, hasSpend: false };
-      chMap[c.channel].revenue += c.revenue;
-      chMap[c.channel].orders += c.orders;
-      if (c.spend !== null && c.spend !== undefined) {
-        chMap[c.channel].spend += c.spend;
-        chMap[c.channel].hasSpend = true;
+    sub.forEach((r) => {
+      orders += r.orders || 0;
+      gross += r.gross_sales || 0;
+      disc += r.discounts || 0;
+      ret += r.returns || 0;
+      preRet += r.pre_return_sales || 0;
+      net += r.net_sales || 0;
+      total += r.total_sales || 0;
+      if (r.google_spend !== null && r.google_spend !== undefined) { gSp += r.google_spend; gHas = true; }
+      if (r.meta_spend !== null && r.meta_spend !== undefined) { mSp += r.meta_spend; mHas = true; }
+      if (r.bing_spend !== null && r.bing_spend !== undefined) { bSp += r.bing_spend; bHas = true; }
+      gaSess += r.ga4_sessions || 0;
+      gaAtc += r.ga4_atc || 0;
+      gaPur += r.ga4_purchases || 0;
+      if (r.ad_complete) {
+        alignedNet += r.net_sales || 0;
+        alignedPreRet += r.pre_return_sales || 0;
+        alignedAd += r.ad_spend || 0;
       }
     });
-    const mergedCh = Object.values(chMap)
-      .map((c) => ({
-        channel: c.channel,
-        revenue: c.revenue,
-        orders: c.orders,
-        spend: c.hasSpend ? c.spend : null,
-        roas: c.hasSpend && c.spend > 0 ? c.revenue / c.spend : null,
-      }))
-      .sort((a, b) => b.revenue - a.revenue);
 
-    // Merge campaigns with brand tag
-    const mergedCamps = [
-      ...D.campaigns.campaigns_7d.map((c) => ({ ...c, brand: "DELLA" })),
-      ...B.campaigns.campaigns_7d.map((c) => ({ ...c, brand: "BELLEZE" })),
-    ].sort((a, b) => b.spend_7d - a.spend_7d);
-    const mergedBadCamps = [
-      ...D.campaigns.below_breakeven_7d.map((c) => ({ ...c, brand: "DELLA" })),
-      ...B.campaigns.below_breakeven_7d.map((c) => ({ ...c, brand: "BELLEZE" })),
-    ].sort((a, b) => b.spend_7d - a.spend_7d);
+    // Add BELLEZE Dec Pinterest spend ($700) when full Dec MTD window is viewed
+    let pinSp = 0;
+    if (brand === "BELLEZE" && start <= "2026-12-01" && end >= "2026-12-28") {
+      pinSp = state.raw.meta.pinterest_dec_belleze || 0;
+      alignedAd += pinSp;
+    }
+
+    const partialAd = !gHas && sub.length > 0;
+    const totAd = gHas ? alignedAd : (mSp + (brand === "DELLA" ? bSp : 0) + pinSp);
+    const effNet = fullAdDays.length > 0 ? alignedNet : net;
+    const effPreRet = fullAdDays.length > 0 ? alignedPreRet : preRet;
+
+    const cfg = state.raw.strategy[brand];
+    const dp = state.raw.dual_profit[brand];
+    // Use SKU-weighted pre-ad margin on exact Dec 29; brand verified pre-ad margin otherwise
+    const preAdPct = start === "2026-12-29" && end === "2026-12-29" ? dp.d29_sku_weighted_pre_ad_pct : cfg.pre_ad_margin_pct;
+    const breakevenMer = preAdPct > 0 ? 100 / preAdPct : cfg.breakeven_mer;
+
+    const adRatioPct = !partialAd && effNet > 0 ? (totAd / effNet) * 100 : null;
+    const merNet = !partialAd && totAd > 0 ? effNet / totAd : null;
+    const merPreRet = !partialAd && totAd > 0 ? effPreRet / totAd : null;
+    const estProfit = !partialAd ? effNet * (preAdPct / 100) - totAd : null;
+    const estMarginPct = !partialAd && effNet > 0 ? (estProfit / effNet) * 100 : null;
+    const cvrPct = gaSess > 0 ? (orders / gaSess) * 100 : null;
+    const aov = orders > 0 ? net / orders : null;
 
     return {
-      isCombined: true,
-      brandKey: "ALL",
-      label: "DELLA + BELLEZE 双品牌合并",
-      targets: getCombinedTargets(),
-      kpis: { d28, d27, mtd, w7, w7_prev },
-      profit: {
-        pre_ad_margin_pct: Number(combPreAdPct.toFixed(2)),
-        breakeven_mer: Number(combBreakeven.toFixed(2)),
-        margin_source: `DELLA ${D.profit.pre_ad_margin_pct}% / BELLEZE ${B.profit.pre_ad_margin_pct}% 销售额加权`,
-        workbook_dec_profit: D.profit.workbook_dec_profit + B.profit.workbook_dec_profit,
-        workbook_dec_sales: D.profit.workbook_dec_sales + B.profit.workbook_dec_sales,
-        workbook_dec_cutoff: D.profit.workbook_dec_cutoff,
-      },
-      attribution_factors: {
-        "7d": combineFactors("7d"),
-        daily: combineFactors("daily"),
-      },
-      alerts,
-      daily,
-      monthly,
-      attribuly_mtd: { total_revenue: totAttrMtd, organic_revenue: orgAttrMtd, organic_share_pct: mtd.organic_share_pct, channels: mergedCh },
-      campaigns: {
-        campaigns_7d: mergedCamps,
-        below_breakeven_7d: mergedBadCamps,
-        below_be_spend_7d: D.campaigns.below_be_spend_7d + B.campaigns.below_be_spend_7d,
-        below_be_rev_7d: D.campaigns.below_be_rev_7d + B.campaigns.below_be_rev_7d,
-      },
-      della: D,
-      belleze: B,
+      daysCount: sub.length,
+      alignedDays: fullAdDays.length,
+      partialAd,
+      orders,
+      gross_sales: gross,
+      discounts: disc,
+      returns: ret,
+      pre_return_sales: preRet,
+      net_sales: net,
+      total_sales: total,
+      google_spend: gHas ? gSp : null,
+      meta_spend: mHas ? mSp : null,
+      bing_spend: brand === "BELLEZE" && sub.length === 1 ? null : (bHas ? bSp : null),
+      bing_tz_diff: brand === "BELLEZE" && sub.length === 1,
+      pinterest_spend: pinSp,
+      ad_spend: totAd,
+      ad_ratio_pct: adRatioPct,
+      mer_net: merNet,
+      mer_pre_ret: merPreRet,
+      pre_ad_margin_pct: preAdPct,
+      breakeven_mer: breakevenMer,
+      redline_pct: cfg.ad_ratio_redline_pct,
+      redline_mer: cfg.redline_mer,
+      est_profit: estProfit,
+      est_margin_pct: estMarginPct,
+      ga4_sessions: gaSess,
+      ga4_atc: gaAtc,
+      cvr_pct: cvrPct,
+      aov,
     };
   }
 
-  // ---------- Render Meta & Intraday Pulse ----------
+  function getBrandPeriodBundle(brand, range) {
+    const rows = state.raw.daily_90d[brand];
+    const yoyRows = state.raw.daily_yoy_dec[brand];
+    const t = getBrandTargets(brand);
+    const cfg = state.raw.strategy[brand];
+
+    if (range.isRealtime) {
+      const rp = state.raw.realtime_pulse.brands[brand];
+      const base = state.raw.realtime_pulse.baselines[brand];
+      const yest = sumDays(rows, "2026-12-29", "2026-12-29", brand);
+      const lastWk = sumDays(rows, "2026-12-23", "2026-12-23", brand);
+      const yoyD = sumDays(yoyRows, "2025-12-30", "2025-12-30", brand);
+      const preAd = cfg.pre_ad_margin_pct;
+      const cur = {
+        daysCount: 1, alignedDays: 1, partialAd: false, isRealtime: true,
+        orders: rp.orders, gross_sales: rp.gross_sales, discounts: rp.discounts, returns: rp.returns,
+        pre_return_sales: rp.pre_return_sales, net_sales: rp.net_sales, total_sales: rp.total_sales,
+        google_spend: rp.google_spend, meta_spend: rp.meta_spend,
+        bing_spend: rp.bing_spend, bing_tz_diff: brand === "BELLEZE",
+        pinterest_spend: rp.pinterest_spend, ad_spend: rp.ad_spend,
+        ad_ratio_pct: rp.net_sales > 0 ? (rp.ad_spend / rp.net_sales) * 100 : null,
+        mer_net: rp.net_sales > 0 && rp.ad_spend > 0 ? rp.net_sales / rp.ad_spend : null,
+        mer_pre_ret: rp.pre_return_sales > 0 && rp.ad_spend > 0 ? rp.pre_return_sales / rp.ad_spend : null,
+        pre_ad_margin_pct: preAd, breakeven_mer: cfg.breakeven_mer,
+        redline_pct: cfg.ad_ratio_redline_pct, redline_mer: cfg.redline_mer,
+        est_profit: rp.net_sales * (preAd / 100) - rp.ad_spend,
+        est_margin_pct: rp.net_sales > 0 ? ((rp.net_sales * (preAd / 100) - rp.ad_spend) / rp.net_sales) * 100 : null,
+        aov: rp.orders > 0 ? rp.net_sales / rp.orders : null,
+      };
+      return {
+        cur,
+        cmp: {
+          dod_label: "较14日同时段(0–3点)",
+          wow_label: "较上周同日全天",
+          yoy_label: "较去年同日全天",
+          tgt_label: "较今日日均目标",
+          dod_sales: pctDelta(cur.net_sales, base.same_hour_14d_sales),
+          wow_sales: pctDelta(cur.net_sales, lastWk.net_sales),
+          yoy_sales: pctDelta(cur.net_sales, yoyD.net_sales),
+          tgt_sales: pctDelta(cur.net_sales, t.net_sales / 31),
+          dod_profit: null, wow_profit: null, yoy_profit: null, tgt_profit: pctDelta(cur.est_profit, t.contrib_profit / 31),
+          dod_ad: pctDelta(cur.ad_spend, yest.ad_spend),
+          wow_ad: pctDelta(cur.ad_spend, lastWk.ad_spend),
+          yoy_ad: pctDelta(cur.ad_spend, yoyD.ad_spend),
+          tgt_ad: pctDelta(cur.ad_spend, t.ad_spend / 31),
+          dod_mer: null, wow_mer: null, yoy_mer: null, tgt_mer: null,
+        },
+      };
+    }
+
+    const cur = sumDays(rows, range.start, range.end, brand);
+
+    // 4 comparison windows:
+    // 1) Prior contiguous period (较昨日/环比)
+    let prevStart = shiftDateStr(range.start, -range.days);
+    let prevEnd = shiftDateStr(range.end, -range.days);
+    if (range.preset === "mtd") {
+      prevStart = "2026-11-01";
+      prevEnd = "2026-11-29";
+    } else if (range.preset === "lastmonth") {
+      prevStart = "2026-10-01";
+      prevEnd = "2026-10-31";
+    }
+    const prev = sumDays(rows, prevStart, prevEnd, brand);
+
+    // 2) Same day last week / 7d shifted (较上周同日/周环)
+    const wowStart = shiftDateStr(range.start, -7);
+    const wowEnd = shiftDateStr(range.end, -7);
+    const wow = sumDays(rows, wowStart, wowEnd, brand);
+
+    // 3) YoY (2025-12 exact day-aligned when window overlaps Dec 2026!)
+    let yoy = null;
+    if (range.start >= "2026-12-01" && range.end <= "2026-12-31") {
+      const ys = "2025-" + range.start.slice(5);
+      const ye = "2025-" + range.end.slice(5);
+      yoy = sumDays(yoyRows, ys, ye, brand);
+    }
+
+    // 4) Prorated target for the selected number of days
+    const tgtSales = (t.net_sales / 31) * range.days;
+    const tgtProfit = (t.contrib_profit / 31) * (cur.alignedDays || range.days);
+    const tgtAd = (t.ad_spend / 31) * (cur.alignedDays || range.days);
+
+    return {
+      cur,
+      prev,
+      wow,
+      yoy,
+      cmp: {
+        dod_label: range.days === 1 ? "较前日(12-28)" : range.preset === "mtd" ? "较上月同期" : "较上期环比",
+        wow_label: range.days === 1 ? "较上周同日" : "较前7日偏移",
+        yoy_label: "较去年同期",
+        tgt_label: range.days === 1 ? "较今日目标" : "较同期目标",
+        dod_sales: pctDelta(cur.net_sales, prev.net_sales),
+        wow_sales: pctDelta(cur.net_sales, wow.net_sales),
+        yoy_sales: yoy ? pctDelta(cur.net_sales, yoy.net_sales) : null,
+        tgt_sales: pctDelta(cur.net_sales, tgtSales),
+        dod_profit: pctDelta(cur.est_profit, prev.est_profit),
+        wow_profit: pctDelta(cur.est_profit, wow.est_profit),
+        yoy_profit: yoy ? pctDelta(cur.est_profit, yoy.est_profit) : null,
+        tgt_profit: pctDelta(cur.est_profit, tgtProfit),
+        dod_margin: ppDelta(cur.est_margin_pct, prev.est_margin_pct),
+        wow_margin: ppDelta(cur.est_margin_pct, wow.est_margin_pct),
+        yoy_margin: yoy ? ppDelta(cur.est_margin_pct, yoy.est_margin_pct) : null,
+        tgt_margin: ppDelta(cur.est_margin_pct, t.contrib_margin_pct),
+        dod_ad: pctDelta(cur.ad_spend, prev.ad_spend),
+        wow_ad: pctDelta(cur.ad_spend, wow.ad_spend),
+        yoy_ad: yoy ? pctDelta(cur.ad_spend, yoy.ad_spend) : null,
+        tgt_ad: pctDelta(cur.ad_spend, tgtAd),
+        dod_mer: pctDelta(cur.mer_net, prev.mer_net),
+        wow_mer: pctDelta(cur.mer_net, wow.mer_net),
+        yoy_mer: yoy ? pctDelta(cur.mer_net, yoy.mer_net) : null,
+        tgt_mer: pctDelta(cur.mer_net, t.mer),
+        dod_orders: pctDelta(cur.orders, prev.orders),
+        wow_orders: pctDelta(cur.orders, wow.orders),
+        yoy_orders: yoy ? pctDelta(cur.orders, yoy.orders) : null,
+        tgt_orders: pctDelta(cur.orders, (t.orders / 31) * range.days),
+      },
+    };
+  }
+
+  function combineBundles(db, bb) {
+    const dc = db.cur, bc = bb.cur;
+    const net = dc.net_sales + bc.net_sales;
+    const preRet = dc.pre_return_sales + bc.pre_return_sales;
+    const ad = dc.ad_spend + bc.ad_spend;
+    const partialAd = dc.partialAd || bc.partialAd;
+    const estPr = !partialAd && dc.est_profit !== null && bc.est_profit !== null ? dc.est_profit + bc.est_profit : null;
+    const preAdW = net > 0 ? (dc.net_sales * dc.pre_ad_margin_pct + bc.net_sales * bc.pre_ad_margin_pct) / net : 27.4;
+    const redlineW = net > 0 ? (dc.net_sales * 17 + bc.net_sales * 21) / net : 17.7;
+
+    // Combined aligned net (for exact MER & Ad Ratio when MTD includes Dec 29 Shopify)
+    const dEff = !dc.partialAd && dc.mer_net && dc.ad_spend ? dc.mer_net * dc.ad_spend : dc.net_sales;
+    const bEff = !bc.partialAd && bc.mer_net && bc.ad_spend ? bc.mer_net * bc.ad_spend : bc.net_sales;
+    const effNet = dEff + bEff;
+    const dPreEff = !dc.partialAd && dc.mer_pre_ret && dc.ad_spend ? dc.mer_pre_ret * dc.ad_spend : dc.pre_return_sales;
+    const bPreEff = !bc.partialAd && bc.mer_pre_ret && bc.ad_spend ? bc.mer_pre_ret * bc.ad_spend : bc.pre_return_sales;
+    const effPreRet = dPreEff + bPreEff;
+
+    const cur = {
+      daysCount: dc.daysCount,
+      alignedDays: Math.min(dc.alignedDays, bc.alignedDays),
+      partialAd,
+      isRealtime: dc.isRealtime,
+      orders: dc.orders + bc.orders,
+      gross_sales: dc.gross_sales + bc.gross_sales,
+      discounts: dc.discounts + bc.discounts,
+      returns: dc.returns + bc.returns,
+      pre_return_sales: preRet,
+      net_sales: net,
+      total_sales: dc.total_sales + bc.total_sales,
+      google_spend: dc.google_spend !== null && bc.google_spend !== null ? dc.google_spend + bc.google_spend : null,
+      meta_spend: dc.meta_spend !== null && bc.meta_spend !== null ? dc.meta_spend + bc.meta_spend : null,
+      bing_spend: null,
+      bing_tz_diff: true,
+      pinterest_spend: bc.pinterest_spend || 0,
+      ad_spend: ad,
+      ad_ratio_pct: !partialAd && effNet > 0 ? (ad / effNet) * 100 : null,
+      mer_net: !partialAd && ad > 0 ? effNet / ad : null,
+      mer_pre_ret: !partialAd && ad > 0 ? effPreRet / ad : null,
+      pre_ad_margin_pct: preAdW,
+      breakeven_mer: 100 / preAdW,
+      redline_pct: redlineW,
+      redline_mer: 100 / redlineW,
+      est_profit: estPr,
+      est_margin_pct: !partialAd && effNet > 0 && estPr !== null ? (estPr / effNet) * 100 : null,
+      ga4_sessions: (dc.ga4_sessions || 0) + (bc.ga4_sessions || 0),
+      aov: dc.orders + bc.orders > 0 ? net / (dc.orders + bc.orders) : null,
+    };
+
+    const ct = getCombinedTargets();
+    const prevNet = (db.prev?.net_sales || 0) + (bb.prev?.net_sales || 0);
+    const wowNet = (db.wow?.net_sales || 0) + (bb.wow?.net_sales || 0);
+    const yoyNet = db.yoy && bb.yoy ? db.yoy.net_sales + bb.yoy.net_sales : null;
+    const prevAd = (db.prev?.ad_spend || 0) + (bb.prev?.ad_spend || 0);
+    const wowAd = (db.wow?.ad_spend || 0) + (bb.wow?.ad_spend || 0);
+    const yoyAd = db.yoy && bb.yoy ? db.yoy.ad_spend + bb.yoy.ad_spend : null;
+    const prevPr = db.prev?.est_profit !== null && bb.prev?.est_profit !== null ? (db.prev?.est_profit || 0) + (bb.prev?.est_profit || 0) : null;
+    const wowPr = db.wow?.est_profit !== null && bb.wow?.est_profit !== null ? (db.wow?.est_profit || 0) + (bb.wow?.est_profit || 0) : null;
+    const yoyPr = db.yoy && bb.yoy && db.yoy.est_profit !== null && bb.yoy.est_profit !== null ? db.yoy.est_profit + bb.yoy.est_profit : null;
+
+    const prevMer = prevAd > 0 ? prevNet / prevAd : null;
+    const wowMer = wowAd > 0 ? wowNet / wowAd : null;
+    const yoyMer = yoyAd && yoyAd > 0 ? yoyNet / yoyAd : null;
+    const prevMgn = prevNet > 0 && prevPr !== null ? (prevPr / prevNet) * 100 : null;
+    const wowMgn = wowNet > 0 && wowPr !== null ? (wowPr / wowNet) * 100 : null;
+    const yoyMgn = yoyNet && yoyPr !== null ? (yoyPr / yoyNet) * 100 : null;
+
+    return {
+      cur,
+      cmp: {
+        dod_label: db.cmp.dod_label,
+        wow_label: db.cmp.wow_label,
+        yoy_label: db.cmp.yoy_label,
+        tgt_label: db.cmp.tgt_label,
+        dod_sales: pctDelta(cur.net_sales, prevNet),
+        wow_sales: pctDelta(cur.net_sales, wowNet),
+        yoy_sales: pctDelta(cur.net_sales, yoyNet),
+        tgt_sales: pctDelta(cur.net_sales, (ct.net_sales / 31) * cur.daysCount),
+        dod_profit: pctDelta(cur.est_profit, prevPr),
+        wow_profit: pctDelta(cur.est_profit, wowPr),
+        yoy_profit: pctDelta(cur.est_profit, yoyPr),
+        tgt_profit: pctDelta(cur.est_profit, (ct.contrib_profit / 31) * (cur.alignedDays || cur.daysCount)),
+        dod_margin: ppDelta(cur.est_margin_pct, prevMgn),
+        wow_margin: ppDelta(cur.est_margin_pct, wowMgn),
+        yoy_margin: ppDelta(cur.est_margin_pct, yoyMgn),
+        tgt_margin: ppDelta(cur.est_margin_pct, ct.contrib_margin_pct),
+        dod_ad: pctDelta(cur.ad_spend, prevAd),
+        wow_ad: pctDelta(cur.ad_spend, wowAd),
+        yoy_ad: pctDelta(cur.ad_spend, yoyAd),
+        tgt_ad: pctDelta(cur.ad_spend, (ct.ad_spend / 31) * (cur.alignedDays || cur.daysCount)),
+        dod_mer: pctDelta(cur.mer_net, prevMer),
+        wow_mer: pctDelta(cur.mer_net, wowMer),
+        yoy_mer: pctDelta(cur.mer_net, yoyMer),
+        tgt_mer: pctDelta(cur.mer_net, ct.mer),
+      },
+    };
+  }
+
+  // ---------- Header & Live Pulse Ticker ----------
   function renderHeaderMeta() {
     const m = state.raw.meta;
-    const v = getActiveView();
-    $("appTitle").textContent =
-      state.brand === "ALL"
-        ? "DELLA & BELLEZE 双品牌独立站高管决策看板"
-        : state.brand === "DELLA"
-        ? "DELLA 独立站高管决策看板 (dellahome.com)"
-        : "BELLEZE 独立站高管决策看板 (belleze.com)";
-    $("brandMarkBadge").textContent = state.brand === "ALL" ? "D·B" : state.brand === "DELLA" ? "DL" : "BZ";
-    $("metaDateRange").textContent = `美西闭日口径：2026-12-01 ~ ${m.latest_closed_day}（已过 ${m.days_elapsed}/${m.days_in_month} 天 · 时间进度 ${m.time_progress_pct}%）`;
-    const syncDt = new Date(m.generated_at_utc);
-    $("metaLastSync").textContent = `MCP 快照：${syncDt.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })}`;
+    const range = resolveDateRange();
+    $("metaDateRange").textContent = `当前窗口：${range.label}`;
+    $("metaLastSync").textContent = `MCP 快照：${m.observed_at_pacific.slice(5, 16).replace("T", " ")} PT`;
 
-    // Alert badge on Tab 1
-    const p0Count = v.alerts.filter((a) => a.priority === "P0" && (state.alertStatuses[a.id] || a.default_status) !== "已解决").length;
-    const openCount = v.alerts.filter((a) => (state.alertStatuses[a.id] || a.default_status) !== "已解决").length;
-    const badge = $("navAlertBadge");
-    if (openCount > 0) {
-      badge.textContent = p0Count > 0 ? `${p0Count} P0 / ${openCount}` : `${openCount}`;
-      badge.classList.remove("hidden");
-    } else {
-      badge.classList.add("hidden");
-    }
+    // Nav alert & tracker badges
+    const p0Cnt = state.raw.anomalies_v4.filter((a) => a.priority === "P0").length;
+    $("navAlertCount").textContent = `${p0Cnt} P0 / ${state.raw.anomalies_v4.length}`;
+    $("navTrackerCount").textContent = String(state.followups.length + getAllProjects().length);
 
-    const trBadge = $("navTrackerBadge");
-    if (trBadge && typeof getAllProjects === "function") {
-      const projs = getAllProjects().filter((p) => state.brand === "ALL" || p.brand === state.brand);
-      if (projs.length > 0) {
-        trBadge.textContent = `${projs.length}`;
-        trBadge.classList.remove("hidden");
-      } else {
-        trBadge.classList.add("hidden");
-      }
-    }
-
-    // Intraday Pulse Strip
-    const p = state.raw.pulse || {};
-    $("pulseDateTag").textContent = `今日盘中暂定 · ${p.metric_date_pacific || "PT"}`;
-    const db = p.by_brand?.DELLA || { shopify_sales: 0, shopify_orders: 0, ad_spend: 0 };
-    const bb = p.by_brand?.BELLEZE || { shopify_sales: 0, shopify_orders: 0, ad_spend: 0 };
-    if (state.brand === "DELLA") {
-      $("pulseMetrics").innerHTML = `
-        <span class="pulse-item">DELLA 盘中净销<strong>${fmtUSD(db.shopify_sales, 0)}</strong> (${db.shopify_orders}单)</span>
-        <span class="pulse-item">盘中广告花费<strong>${fmtUSD(db.ad_spend, 2)}</strong></span>`;
-    } else if (state.brand === "BELLEZE") {
-      $("pulseMetrics").innerHTML = `
-        <span class="pulse-item">BELLEZE 盘中净销<strong>${fmtUSD(bb.shopify_sales, 0)}</strong> (${bb.shopify_orders}单)</span>
-        <span class="pulse-item">盘中广告花费<strong>${fmtUSD(bb.ad_spend, 2)}</strong></span>`;
-    } else {
-      $("pulseMetrics").innerHTML = `
-        <span class="pulse-item">双品牌盘中净销<strong>${fmtUSD(db.shopify_sales + bb.shopify_sales, 0)}</strong></span>
-        <span class="pulse-item">DELLA 花费<strong>${fmtUSD(db.ad_spend, 2)}</strong></span>
-        <span class="pulse-item">BELLEZE 花费<strong>${fmtUSD(bb.ad_spend, 2)}</strong></span>`;
-    }
-    $("pulseNotice").textContent = `美西盘中零点刚过（观测 ${p.observed_at_pacific ? p.observed_at_pacific.slice(11, 16) : ""} PT）· 复盘与决策以闭日 ${m.latest_closed_day} 为准`;
+    // Compact Live Pulse + Dec 29 Latest Closed Ticker
+    const rp = state.raw.realtime_pulse;
+    const d29D = state.raw.daily_90d.DELLA.find((x) => x.day === "2026-12-29") || {};
+    const d29B = state.raw.daily_90d.BELLEZE.find((x) => x.day === "2026-12-29") || {};
+    $("livePulseBanner").innerHTML = `
+      <div class="pulse-left">
+        <span class="pulse-dot"></span>
+        <span><strong>昨日闭日 (12-29 PT)</strong>：双品牌净销 <strong>${fmtUSD((d29D.net_sales || 0) + (d29B.net_sales || 0), 2)}</strong>（DELLA ${fmtUSD(d29D.net_sales, 2)} / 退货 ${fmtUSD(d29D.returns, 2)} · BELLEZE ${fmtUSD(d29B.net_sales, 2)}）</span>
+        <span>|</span>
+        <span><strong>今日盘中 (${rp.metric_date_pacific} ${rp.observed_at_pacific.slice(11, 16)} PT)</strong>：实时广告 DELLA ${fmtUSD(rp.brands.DELLA.ad_spend, 2)} · BELLEZE ${fmtUSD(rp.brands.BELLEZE.ad_spend, 2)}</span>
+      </div>
+      <div class="pulse-right">全源闭日对账截至 ${m.latest_full_closed_day} · Shopify 闭日截至 ${m.latest_shopify_closed_day}</div>
+    `;
   }
 
-  // ---------- TAB 1: 经营决策首屏 (Executive First Screen) ----------
+  // ---------- Follow-up Ticket Integration ----------
+  function addFollowupFromAnomaly(anom) {
+    if (state.followups.some((f) => f.source_id === anom.id)) {
+      showToast("该异常已在团队跟进事项中");
+      return;
+    }
+    state.followups.unshift({
+      id: "fu-" + Date.now(),
+      source_id: anom.id,
+      brand: anom.brand,
+      priority: anom.priority,
+      title: anom.title,
+      impact_label: anom.impact_label,
+      owner: anom.owners,
+      status: "待跟进",
+      created_at: new Date().toISOString().slice(0, 10),
+    });
+    saveFollowups();
+    renderHeaderMeta();
+    renderCurrentTab();
+    showToast("已加入团队跟进事项（首页与经验库页同步可见）");
+  }
+
+  // ---------- SCREEN 1: 双品牌实时经营总览 ----------
   function renderOverview() {
-    const m = state.raw.meta;
-    const v = getActiveView();
-    const D = state.raw.brands.DELLA;
-    const B = state.raw.brands.BELLEZE;
-    const t = v.targets;
-    const d28 = v.kpis.d28;
-    const d27 = v.kpis.d27;
-    const mtd = v.kpis.mtd;
+    const range = resolveDateRange();
+    const db = getBrandPeriodBundle("DELLA", range);
+    const bb = getBrandPeriodBundle("BELLEZE", range);
+    const cb = combineBundles(db, bb);
+    const active = state.brand === "DELLA" ? db : state.brand === "BELLEZE" ? bb : cb;
+    const c = active.cur;
+    const cmp = active.cmp;
 
-    // Pacing & Monthly Target Forecast calculations
-    const timePct = (m.days_elapsed / m.days_in_month) * 100;
-    const salesAchPct = t.net_sales > 0 ? (mtd.net_sales / t.net_sales) * 100 : 0;
-    const profitAchPct = t.contrib_profit > 0 ? (mtd.contrib_profit / t.contrib_profit) * 100 : 0;
-    const orderAchPct = t.orders > 0 ? (mtd.orders / t.orders) * 100 : 0;
-    const adAchPct = t.ad_spend > 0 ? (mtd.ad_spend / t.ad_spend) * 100 : 0;
+    const dpD = state.raw.dual_profit.DELLA;
+    const dpB = state.raw.dual_profit.BELLEZE;
+    const bookedTot = state.brand === "DELLA" ? dpD.actual_booked_profit : state.brand === "BELLEZE" ? dpB.actual_booked_profit : dpD.actual_booked_profit + dpB.actual_booked_profit;
+    const bookedSales = state.brand === "DELLA" ? dpD.actual_booked_sales : state.brand === "BELLEZE" ? dpB.actual_booked_sales : dpD.actual_booked_sales + dpB.actual_booked_sales;
+    const bookedRate = bookedSales > 0 ? (bookedTot / bookedSales) * 100 : 0;
 
-    const projSales = (mtd.net_sales / m.days_elapsed) * m.days_in_month;
-    const projProfit = (mtd.contrib_profit / m.days_elapsed) * m.days_in_month;
-    const remSalesGap = Math.max(0, t.net_sales - mtd.net_sales);
-    const reqDailySales = m.days_remaining > 0 ? remSalesGap / m.days_remaining : 0;
-    const remAdBudget = t.ad_spend - mtd.ad_spend;
-    const remDailyAd = m.days_remaining > 0 ? remAdBudget / m.days_remaining : 0;
+    const adRedlineBreached = c.ad_ratio_pct !== null && c.ad_ratio_pct > c.redline_pct;
+    const merHeadroom = c.mer_net !== null ? c.mer_net - c.breakeven_mer : null;
 
-    const salesPacingGap = salesAchPct - timePct;
-    const profitPacingGap = profitAchPct - timePct;
-    const pacingColor = (gap) => (gap >= -3 ? "ok" : gap >= -12 ? "warn" : "bad");
-
-    const merHeadroom = mtd.mer !== null ? mtd.mer - v.profit.breakeven_mer : null;
-    const adSpendRatio = mtd.net_sales > 0 ? (mtd.ad_spend / mtd.net_sales) * 100 : 0;
-
-    // 9 Core KPI Rows (exact order requested by executive!)
-    const kpiRows = [
+    // 15 Core Rows for Section 01 Table (DELLA | BELLEZE | 双品牌合计)
+    const dc = db.cur, bc = bb.cur, cc = cb.cur;
+    const core15 = [
+      { name: "净销售额", bold: true, d: fmtUSD(dc.net_sales, 2), b: fmtUSD(bc.net_sales, 2), all: fmtUSD(cc.net_sales, 2), sub: `DELLA 环比 ${db.cmp.dod_sales !== null ? (db.cmp.dod_sales > 0 ? "+" : "") + db.cmp.dod_sales.toFixed(1) + "%" : "—"} · YoY ${db.cmp.yoy_sales !== null ? (db.cmp.yoy_sales > 0 ? "+" : "") + db.cmp.yoy_sales.toFixed(1) + "%" : "—"}` },
+      { name: "总销售额", d: fmtUSD(dc.total_sales, 2), b: fmtUSD(bc.total_sales, 2), all: fmtUSD(cc.total_sales, 2) },
+      { name: "订单量", d: fmtInt(dc.orders), b: fmtInt(bc.orders), all: fmtInt(cc.orders) },
+      { name: "商品销售毛额", d: fmtUSD(dc.gross_sales, 2), b: fmtUSD(bc.gross_sales, 2), all: fmtUSD(cc.gross_sales, 2) },
+      { name: "折扣调整", d: fmtUSD(dc.discounts, 2), b: fmtUSD(bc.discounts, 2), all: fmtUSD(cc.discounts, 2) },
+      { name: "退货调整", warnIfNeg: true, d: fmtSignedUSD(dc.returns, 2), b: fmtSignedUSD(bc.returns, 2), all: fmtSignedUSD(cc.returns, 2), sub: "含历史订单当日退款，需结合下方「退货前 MER」共同研判" },
+      { name: "Google Ads", d: dc.google_spend !== null ? fmtUSD(dc.google_spend, 2) : "12-29同步中", b: bc.google_spend !== null ? fmtUSD(bc.google_spend, 2) : "12-29同步中", all: cc.google_spend !== null ? fmtUSD(cc.google_spend, 2) : "12-29同步中" },
+      { name: "Meta Ads", d: dc.meta_spend !== null ? fmtUSD(dc.meta_spend, 2) : "—", b: bc.meta_spend !== null ? fmtUSD(bc.meta_spend, 2) : "—", all: cc.meta_spend !== null ? fmtUSD(cc.meta_spend, 2) : "—" },
+      { name: "Bing Ads", d: dc.bing_spend !== null ? fmtUSD(dc.bing_spend, 2) : "—", b: bc.bing_tz_diff ? "时区不同(北京)" : (bc.bing_spend !== null ? fmtUSD(bc.bing_spend, 2) : "—"), all: "—", sub: "DELLA 按美西 PT 对齐；BELLEZE Bing 按北京时间单列披露" },
+      { name: "广告总花费", d: fmtUSD(dc.ad_spend, 2) + (dc.partialAd ? "*" : ""), b: fmtUSD(bc.ad_spend, 2) + (bc.partialAd ? "*" : ""), all: fmtUSD(cc.ad_spend, 2) + (cc.partialAd ? "*" : ""), sub: cc.partialAd ? "*12-29 Google 闭日同步中，当前为 Meta+Bing 已出花费" : (bc.pinterest_spend > 0 ? `含 BELLEZE Pinterest $${bc.pinterest_spend.toFixed(0)}` : "") },
       {
-        name: "净销售额",
-        highlight: false,
-        yest: fmtUSD(d28.net_sales, 0),
-        delta: deltaBadge(pctDelta(d28.net_sales, d27.net_sales)),
-        mtd: fmtUSD(mtd.net_sales, 0),
-        target: fmtUSD(t.net_sales, 0),
-        ach: salesAchPct,
-        achKind: "target",
-        split: v.isCombined ? `D ${fmtUSD(D.kpis.mtd.net_sales, 0)} · B ${fmtUSD(B.kpis.mtd.net_sales, 0)}` : "",
+        name: "广告费占比 (红线：D≤17% / B≤21%)", bold: true,
+        d: dc.ad_ratio_pct !== null ? `<span class="tag ${dc.ad_ratio_pct > 17 ? "bad" : "ok"}">${fmtPct(dc.ad_ratio_pct, 2)}</span>` : "同步中",
+        b: bc.ad_ratio_pct !== null ? `<span class="tag ${bc.ad_ratio_pct > 21 ? "bad" : "ok"}">${fmtPct(bc.ad_ratio_pct, 2)}</span>` : "同步中",
+        all: cc.ad_ratio_pct !== null ? `<span class="tag ${cc.ad_ratio_pct > cc.redline_pct ? "bad" : "ok"}">${fmtPct(cc.ad_ratio_pct, 2)}</span>` : "同步中",
       },
       {
-        name: "订单量",
-        highlight: false,
-        yest: fmtInt(d28.orders),
-        delta: deltaBadge(pctDelta(d28.orders, d27.orders)),
-        mtd: fmtInt(mtd.orders),
-        target: fmtInt(t.orders),
-        ach: orderAchPct,
-        achKind: "target",
-        split: v.isCombined ? `D ${fmtInt(D.kpis.mtd.orders)} · B ${fmtInt(B.kpis.mtd.orders)}` : "",
+        name: "全站 MER（净销 / 退货前）", bold: true,
+        d: dc.mer_net !== null ? `<strong>${fmtX(dc.mer_net)}</strong> <span class="panel-sub">/ 退货前 ${fmtX(dc.mer_pre_ret)}</span>` : "同步中",
+        b: bc.mer_net !== null ? `<strong>${fmtX(bc.mer_net)}</strong> <span class="panel-sub">/ 退货前 ${fmtX(bc.mer_pre_ret)}</span>` : "同步中",
+        all: cc.mer_net !== null ? `<strong>${fmtX(cc.mer_net)}</strong> <span class="panel-sub">/ 退货前 ${fmtX(cc.mer_pre_ret)}</span>` : "同步中",
       },
-      {
-        name: "广告花费",
-        sub: v.brandKey === "DELLA" ? "Google+Meta双户+Bing" : v.brandKey === "BELLEZE" ? "Google+Meta双户+Bing+Pinterest" : "全渠道官方广告",
-        highlight: false,
-        yest: fmtUSD(d28.ad_spend, 0),
-        delta: deltaBadge(pctDelta(d28.ad_spend, d27.ad_spend), { invertGood: true }),
-        mtd: fmtUSD(mtd.ad_spend, 0),
-        target: fmtUSD(t.ad_spend, 0),
-        ach: adAchPct,
-        achKind: "budget",
-        split: v.isCombined ? `D ${fmtUSD(D.kpis.mtd.ad_spend, 0)} · B ${fmtUSD(B.kpis.mtd.ad_spend, 0)}` : "",
-      },
-      {
-        name: "广告后贡献利润",
-        sub: `广告前贡献率 ${v.profit.pre_ad_margin_pct}% − 广告费`,
-        highlight: true,
-        yest: fmtUSD(d28.contrib_profit, 0),
-        delta: deltaBadge(pctDelta(d28.contrib_profit, d27.contrib_profit)),
-        mtd: fmtUSD(mtd.contrib_profit, 0),
-        target: fmtUSD(t.contrib_profit, 0),
-        ach: profitAchPct,
-        achKind: "target",
-        split: v.isCombined ? `D ${fmtUSD(D.kpis.mtd.contrib_profit, 0)} · B ${fmtUSD(B.kpis.mtd.contrib_profit, 0)}` : "",
-      },
-      {
-        name: "广告后贡献利润率",
-        highlight: false,
-        yest: fmtPct(d28.contrib_margin_pct, 2),
-        delta: deltaBadge(ppDelta(d28.contrib_margin_pct, d27.contrib_margin_pct), { type: "pp", digits: 2 }),
-        mtd: fmtPct(mtd.contrib_margin_pct, 2),
-        target: fmtPct(t.contrib_margin_pct, 1),
-        ach: null,
-        split: v.isCombined ? `D ${fmtPct(D.kpis.mtd.contrib_margin_pct, 2)} · B ${fmtPct(B.kpis.mtd.contrib_margin_pct, 2)}` : "",
-      },
-      {
-        name: "综合 MER",
-        sub: `保本线 ${v.profit.breakeven_mer.toFixed(2)}x`,
-        highlight: true,
-        yest: fmtX(d28.mer),
-        delta: deltaBadge(pctDelta(d28.mer, d27.mer)),
-        mtd: fmtX(mtd.mer),
-        target: fmtX(t.mer),
-        ach: null,
-        split: v.isCombined ? `D ${fmtX(D.kpis.mtd.mer)} · B ${fmtX(B.kpis.mtd.mer)}` : "",
-      },
-      {
-        name: "网站转化率",
-        sub: "Shopify订单 ÷ GA4会话",
-        highlight: false,
-        yest: fmtPct(d28.cvr_pct, 2),
-        delta: deltaBadge(ppDelta(d28.cvr_pct, d27.cvr_pct), { type: "pp", digits: 2 }),
-        mtd: fmtPct(mtd.cvr_pct, 2),
-        target: fmtPct(t.cvr_pct, 2),
-        ach: null,
-        split: v.isCombined ? `D ${fmtPct(D.kpis.mtd.cvr_pct, 2)} · B ${fmtPct(B.kpis.mtd.cvr_pct, 2)}` : "",
-      },
-      {
-        name: "客单价",
-        highlight: false,
-        yest: fmtUSD(d28.aov, 2),
-        delta: deltaBadge(pctDelta(d28.aov, d27.aov)),
-        mtd: fmtUSD(mtd.aov, 2),
-        target: fmtUSD(t.aov, 0),
-        ach: null,
-        split: v.isCombined ? `D ${fmtUSD(D.kpis.mtd.aov, 0)} · B ${fmtUSD(B.kpis.mtd.aov, 0)}` : "",
-      },
-      {
-        name: "自然搜索销售额占比",
-        sub: "Attribuly Organic 归因占比",
-        highlight: false,
-        yest: fmtPct(d28.organic_share_pct, 1),
-        delta: deltaBadge(ppDelta(d28.organic_share_pct, d27.organic_share_pct), { type: "pp", digits: 1 }),
-        mtd: fmtPct(mtd.organic_share_pct, 1),
-        target: fmtPct(t.organic_share_pct, 1),
-        ach: null,
-        split: v.isCombined ? `D ${fmtPct(D.kpis.mtd.organic_share_pct, 1)} · B ${fmtPct(B.kpis.mtd.organic_share_pct, 1)}` : "",
-      },
+      { name: "广告前贡献利润率", d: fmtPct(dc.pre_ad_margin_pct, 2), b: fmtPct(bc.pre_ad_margin_pct, 2), all: fmtPct(cc.pre_ad_margin_pct, 2), sub: range.preset === "yesterday" ? "12-29 按当日成交 SKU 加权成本实测" : "基于 MSKU 成本表与利润表实测" },
+      { name: "广告后预估利润", bold: true, d: dc.est_profit !== null ? fmtUSD(dc.est_profit, 0) : "同步中", b: bc.est_profit !== null ? fmtUSD(bc.est_profit, 0) : "同步中", all: cc.est_profit !== null ? fmtUSD(cc.est_profit, 0) : "同步中" },
+      { name: "广告后预估利润率", bold: true, d: dc.est_margin_pct !== null ? fmtPct(dc.est_margin_pct, 2) : "同步中", b: bc.est_margin_pct !== null ? fmtPct(bc.est_margin_pct, 2) : "同步中", all: cc.est_margin_pct !== null ? fmtPct(cc.est_margin_pct, 2) : "同步中" },
     ];
 
-    function renderAchCell(ach, kind) {
-      if (ach === null || ach === undefined) return "—";
-      const barPct = Math.min(100, Math.max(0, ach));
-      let color = "var(--positive)";
-      if (kind === "budget") {
-        color = ach > timePct + 5 ? "var(--critical)" : ach > timePct ? "var(--warning)" : "var(--positive)";
-      } else {
-        color = ach >= timePct - 3 ? "var(--positive)" : ach >= timePct - 12 ? "var(--warning)" : "var(--critical)";
-      }
-      return `<span class="ach-cell">
-        <span class="mini-bar"><span class="mini-bar-fill" style="width:${barPct}%;background:${color};"></span></span>
-        <strong>${ach.toFixed(1)}%</strong>
-      </span>`;
+    function renderBrandExecCard(brandKey, bundleObj) {
+      const x = bundleObj.cur;
+      const cfg = state.raw.strategy[brandKey];
+      const cls = brandKey === "DELLA" ? "della" : "belleze";
+      const headroom = x.mer_net !== null ? x.mer_net - x.breakeven_mer : null;
+      const marginSpace = x.ad_ratio_pct !== null ? x.pre_ad_margin_pct - x.ad_ratio_pct : null;
+      const posOf = (mer) => Math.min(96, Math.max(4, ((mer || 0) / 8.5) * 100));
+      return `
+        <div class="brand-exec-card ${cls}">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+            <div>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="brand-pill ${cls}">${brandKey}</span>
+                <strong>${brandKey} 经营表现与红线安全空间</strong>
+              </div>
+              <div class="panel-sub" style="margin-top:3px;">策略：<strong>${esc(cfg.strategy_focus)}</strong> · 广告费率红线 <strong>≤${cfg.ad_ratio_redline_pct}%</strong>（MER ≥ ${cfg.redline_mer}x）</div>
+            </div>
+            <span class="tag ${x.ad_ratio_pct !== null ? (x.ad_ratio_pct > cfg.ad_ratio_redline_pct ? "bad" : "ok") : "warn"}">
+              ${x.ad_ratio_pct !== null ? (x.ad_ratio_pct > cfg.ad_ratio_redline_pct ? `超红线 +${(x.ad_ratio_pct - cfg.ad_ratio_redline_pct).toFixed(2)}pp` : `红线内 (${x.ad_ratio_pct.toFixed(1)}%)`) : "Google 12-29 同步中"}
+            </span>
+          </div>
+
+          <!-- ① 退款及退货调整前后两套效率指标 -->
+          <div class="mer-dual-box">
+            <div><div class="kv-label">折后退货前销售额</div><div class="kv-val">${fmtUSD(x.pre_return_sales, 0)}</div></div>
+            <div><div class="kv-label">退货调整 / 净销</div><div class="kv-val">${fmtUSD(x.net_sales, 0)}</div><div class="fcast-sub" style="color:${x.returns < -500 ? "var(--critical)" : "var(--ink-muted)"};">退货 ${fmtSignedUSD(x.returns, 0)}</div></div>
+            <div><div class="kv-label">退货调整前 MER</div><div class="kv-val" style="color:var(--accent);">${x.mer_pre_ret !== null ? fmtX(x.mer_pre_ret) : "同步中"}</div><div class="fcast-sub">剔除历史退款干扰</div></div>
+            <div><div class="kv-label">净销售 MER</div><div class="kv-val">${x.mer_net !== null ? fmtX(x.mer_net) : "同步中"}</div><div class="fcast-sub">实际经营结果</div></div>
+          </div>
+
+          <!-- ② 广告前利润率 + ③ 盈亏平衡 MER 安全空间 -->
+          <div class="safety-meter">
+            <div style="display:flex;justify-content:space-between;font-size:12px;flex-wrap:wrap;gap:6px;">
+              <span>广告前利润率 <strong>${fmtPct(x.pre_ad_margin_pct, 2)}</strong> → 盈亏平衡 MER <strong>${fmtX(x.breakeven_mer)}</strong></span>
+              <span>距亏损空间：<strong style="color:${headroom === null ? "inherit" : headroom >= 0.8 ? "var(--positive)" : headroom >= 0 ? "var(--warning)" : "var(--critical)"};">${headroom !== null && marginSpace !== null ? `${headroom >= 0 ? "+" : ""}${headroom.toFixed(2)}x (${marginSpace >= 0 ? "+" : ""}${marginSpace.toFixed(2)}pp)` : "待同步"}</strong></span>
+            </div>
+            <div class="safety-track">
+              <div class="safety-pin be" style="left:${posOf(x.breakeven_mer)}%;" title="盈亏平衡 MER ${x.breakeven_mer.toFixed(2)}x"></div>
+              <div class="safety-pin rl" style="left:${posOf(cfg.redline_mer)}%;" title="策略红线 MER ${cfg.redline_mer}x"></div>
+              ${x.mer_net !== null ? `<div class="safety-pin cur" style="left:${posOf(x.mer_net)}%;" title="当前净销 MER ${x.mer_net.toFixed(2)}x"></div>` : ""}
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--ink-muted);">
+              <span>🔴 保本 ${x.breakeven_mer.toFixed(2)}x</span>
+              <span>🟠 策略红线 ${cfg.redline_mer}x (${cfg.ad_ratio_redline_pct}%)</span>
+              <span>🔵 当前 ${x.mer_net !== null ? x.mer_net.toFixed(2) + "x" : "—"}</span>
+            </div>
+          </div>
+        </div>
+      `;
     }
 
-    // Attribution factors (7d or daily)
-    const factors = v.attribution_factors[state.attrWindow] || [];
-    function formatFactorVal(f, val) {
-      if (val === null || val === undefined) return "异常/缺值";
-      if (f.unit === "usd") return fmtUSD(val, 0);
-      if (f.unit === "pct") return fmtPct(val, 2);
-      return fmtInt(val);
-    }
-    function factorVerdict(f) {
-      if (f.anomaly_flag) return `<span class="tag bad">🔴 链路/埋点异常</span>`;
-      if (f.delta_type === "stock") {
-        const risks = v.isCombined
-          ? D.inventory.ads_stock_risks.length + B.inventory.ads_stock_risks.length
-          : v.inventory.ads_stock_risks.length;
-        if (f.current < 90) return `<span class="tag bad">🔴 断货拖累</span>`;
-        if (risks > 0) return `<span class="tag warn">🟠 主推稳/广告低库存风险</span>`;
-        return `<span class="tag ok">🟢 库存充足</span>`;
-      }
-      const d = f.delta_type === "pp" ? f.delta_pp : f.delta_pct;
-      if (d === null || d === undefined) return `<span class="tag">—</span>`;
-      const big = f.delta_type === "pp" ? 0.25 : 5;
-      if (d >= big) return `<span class="tag ok">🟢 增长拉动</span>`;
-      if (d <= -big) return `<span class="tag bad">🔴 下滑主因</span>`;
-      if (d < 0) return `<span class="tag warn">🟡 轻度承压</span>`;
-      return `<span class="tag">⚪ 基本持平</span>`;
-    }
+    // Monthly progress summary (for Wireframe Row 3)
+    const m = state.raw.meta;
+    const mtdD = getBrandPeriodBundle("DELLA", { preset: "mtd", start: "2026-12-01", end: "2026-12-29", days: 29, isRealtime: false }).cur;
+    const mtdB = getBrandPeriodBundle("BELLEZE", { preset: "mtd", start: "2026-12-01", end: "2026-12-29", days: 29, isRealtime: false }).cur;
+    const tg = state.brand === "DELLA" ? getBrandTargets("DELLA") : state.brand === "BELLEZE" ? getBrandTargets("BELLEZE") : getCombinedTargets();
+    const mtdSalesNow = state.brand === "DELLA" ? mtdD.net_sales : state.brand === "BELLEZE" ? mtdB.net_sales : mtdD.net_sales + mtdB.net_sales;
+    const mtdAdNow = state.brand === "DELLA" ? mtdD.ad_spend : state.brand === "BELLEZE" ? mtdB.ad_spend : mtdD.ad_spend + mtdB.ad_spend;
+    const timePct = (m.days_elapsed_shopify / m.days_in_month) * 100;
+    const salesAch = tg.net_sales > 0 ? (mtdSalesNow / tg.net_sales) * 100 : 0;
+    const profitAch = tg.contrib_profit > 0 ? (bookedTot / tg.contrib_profit) * 100 : 0;
+    const budgetAch = tg.ad_spend > 0 ? (mtdAdNow / tg.ad_spend) * 100 : 0;
 
-    // Filtered Alerts
-    const filteredAlerts = v.alerts.filter((a) => {
-      if (state.alertPrioFilter !== "ALL" && a.priority !== state.alertPrioFilter) return false;
-      if (state.alertOwnerFilter !== "ALL" && !a.owner.includes(state.alertOwnerFilter)) return false;
-      return true;
-    });
-    const p0Cnt = v.alerts.filter((a) => a.priority === "P0").length;
-    const p1Cnt = v.alerts.filter((a) => a.priority === "P1").length;
-    const p2Cnt = v.alerts.filter((a) => a.priority === "P2").length;
+    // Top 5 Anomalies & Top 5 Opportunities
+    const topAnoms = state.raw.anomalies_v4.filter((a) => state.brand === "ALL" || a.brand === state.brand).slice(0, 5);
+    const topOpps = state.raw.opportunities_v4.filter((o) => state.brand === "ALL" || o.brand === "ALL" || o.brand === state.brand).slice(0, 5);
 
-    const statusOptions = ["待处理", "排查中", "待分析", "待优化", "已解决"];
-    function statusClass(st) {
-      if (st === "已解决") return "st-done";
-      if (st === "排查中") return "st-doing";
-      return "st-todo";
-    }
+    // Quick Omnichannel & Top SKU Risk snippets
+    const chSnapB = state.brand === "BELLEZE" ? "BELLEZE" : "DELLA";
+    const quickChs = state.raw.omnichannel[chSnapB].channels.filter((x) => x.orders > 0).sort((a, b) => b.sales - a.sales).slice(0, 5);
+    const quickSkus = state.raw.product_analysis_v4.items.filter((x) => state.brand === "ALL" || x.brand === state.brand).slice(0, 5);
+    const riskSkus = state.raw.product_analysis_v4.items
+      .filter((x) => (state.brand === "ALL" || x.brand === state.brand) && x.mtd_sales > 500 && ((x.dos_days !== null && x.dos_days <= 60) || x.profit_usd < -500))
+      .slice(0, 5);
 
     $("tab-overview").innerHTML = `
-      <!-- Top 3 Executive Focus Pillars -->
-      <div class="hero-pillars">
-        <!-- Pillar 1: 广告后贡献利润 -->
-        <div class="pillar-card pillar-profit">
+      <!-- WIREFRAME ROW 1: 5 Hero Executive KPI Cards (each with 4 comparisons!) -->
+      <div class="exec-kpi-5">
+        <div class="exec-kpi-card accent-line">
+          <div class="exec-kpi-head"><span>净销售额</span><span class="tag">${fmtInt(c.orders)} 单</span></div>
           <div>
-            <div class="pillar-head">
-              <span class="pillar-title">重点监控 ① · 广告后贡献利润</span>
-              <span class="pillar-tag profit">盈利核心</span>
-            </div>
-            <div class="pillar-main-val" style="margin-top:8px;">
-              <span>${fmtUSD(mtd.contrib_profit, 0)}</span>
-              <span class="pillar-sub-rate">利润率 ${fmtPct(mtd.contrib_margin_pct, 2)}</span>
-            </div>
+            <div class="exec-kpi-val">${fmtUSD(c.net_sales, 0)}</div>
+            <div class="exec-kpi-sub">退货前 ${fmtUSD(c.pre_return_sales, 0)} · 退货 ${fmtSignedUSD(c.returns, 0)}</div>
           </div>
-          <div class="pillar-kv-row">
-            <div class="kv-item">
-              <span class="kv-label">昨日 (12-28) 贡献利润</span>
-              <span class="kv-val">${fmtUSD(d28.contrib_profit, 0)} ${deltaBadge(pctDelta(d28.contrib_profit, d27.contrib_profit))}</span>
-            </div>
-            <div class="kv-item">
-              <span class="kv-label">MSKU 成本表净利 (至12-29)</span>
-              <span class="kv-val">${fmtUSD(v.profit.workbook_dec_profit, 0)}</span>
-            </div>
-          </div>
-          <div class="brand-split-bar">
-            ${
-              v.isCombined
-                ? `<span class="brand-pill della">DELLA ${fmtUSD(D.kpis.mtd.contrib_profit, 0)} (${fmtPct(D.kpis.mtd.contrib_margin_pct, 1)})</span>
-                   <span class="brand-pill belleze">BELLEZE ${fmtUSD(B.kpis.mtd.contrib_profit, 0)} (${fmtPct(B.kpis.mtd.contrib_margin_pct, 1)})</span>`
-                : `<span>广告前贡献率 <strong>${v.profit.pre_ad_margin_pct}%</strong> · ${esc(v.profit.margin_source)}</span>`
-            }
+          <div class="cmp-4-grid">
+            <div class="cmp-item"><span>${cmp.dod_label}</span>${cmpSpan(cmp.dod_sales)}</div>
+            <div class="cmp-item"><span>${cmp.wow_label}</span>${cmpSpan(cmp.wow_sales)}</div>
+            <div class="cmp-item"><span>${cmp.yoy_label}</span>${cmpSpan(cmp.yoy_sales)}</div>
+            <div class="cmp-item"><span>${cmp.tgt_label}</span>${cmpSpan(cmp.tgt_sales)}</div>
           </div>
         </div>
 
-        <!-- Pillar 2: 综合 MER -->
-        <div class="pillar-card pillar-mer">
+        <div class="exec-kpi-card ${c.est_profit !== null && c.est_profit >= 0 ? "ok-line" : "alert-redline"}">
+          <div class="exec-kpi-head"><span>广告后预估利润</span><span class="tag ok">双口径</span></div>
           <div>
-            <div class="pillar-head">
-              <span class="pillar-title">重点监控 ② · 综合 MER</span>
-              <span class="pillar-tag mer">投产效率</span>
-            </div>
-            <div class="pillar-main-val" style="margin-top:8px;">
-              <span>${fmtX(mtd.mer)}</span>
-              <span class="pillar-sub-rate">目标 ${fmtX(t.mer)}</span>
-            </div>
+            <div class="exec-kpi-val">${c.est_profit !== null ? fmtUSD(c.est_profit, 0) : "同步中"}</div>
+            <div class="exec-kpi-sub">实际核算(MSKU至12-29): <strong>${fmtUSD(bookedTot, 0)}</strong></div>
           </div>
-          <div class="pillar-kv-row">
-            <div class="kv-item">
-              <span class="kv-label">昨日 (12-28) MER</span>
-              <span class="kv-val">${fmtX(d28.mer)} ${deltaBadge(pctDelta(d28.mer, d27.mer))}</span>
-            </div>
-            <div class="kv-item">
-              <span class="kv-label">盈亏平衡 MER 线</span>
-              <span class="kv-val">${fmtX(v.profit.breakeven_mer)} <span class="tag ${merHeadroom >= 0.5 ? "ok" : merHeadroom >= 0 ? "warn" : "bad"}">${merHeadroom >= 0 ? "+" : ""}${merHeadroom?.toFixed(2)}x</span></span>
-            </div>
-          </div>
-          <div class="brand-split-bar">
-            ${
-              v.isCombined
-                ? `<span class="brand-pill della">DELLA ${fmtX(D.kpis.mtd.mer)} (保本 ${D.profit.breakeven_mer}x)</span>
-                   <span class="brand-pill belleze">BELLEZE ${fmtX(B.kpis.mtd.mer)} (保本 ${B.profit.breakeven_mer}x)</span>`
-                : `<span>广告费率 <strong>${fmtPct(adSpendRatio, 1)}</strong> · 安全利润余量 <strong>+${(v.profit.pre_ad_margin_pct - adSpendRatio).toFixed(2)}pp</strong></span>`
-            }
+          <div class="cmp-4-grid">
+            <div class="cmp-item"><span>${cmp.dod_label}</span>${cmpSpan(cmp.dod_profit)}</div>
+            <div class="cmp-item"><span>${cmp.wow_label}</span>${cmpSpan(cmp.wow_profit)}</div>
+            <div class="cmp-item"><span>${cmp.yoy_label}</span>${cmpSpan(cmp.yoy_profit)}</div>
+            <div class="cmp-item"><span>${cmp.tgt_label}</span>${cmpSpan(cmp.tgt_profit)}</div>
           </div>
         </div>
 
-        <!-- Pillar 3: 月度目标预测与进度追踪 (All 7 required metrics) -->
-        <div class="pillar-card pillar-forecast hero-pillar-forecast">
-          <div class="pillar-head">
-            <span class="pillar-title">重点监控 ③ · 月度目标预测与进度追踪（2026-12 · 剩余 ${m.days_remaining} 天）</span>
-            <button class="btn btn-sm" id="btnInlineEditTarget">${hasCustomTargets() ? "已自定义目标 · 编辑" : "默认基准目标 · 编辑"}</button>
+        <div class="exec-kpi-card">
+          <div class="exec-kpi-head"><span>广告后利润率</span><span class="tag">广告前 ${fmtPct(c.pre_ad_margin_pct, 1)}</span></div>
+          <div>
+            <div class="exec-kpi-val">${c.est_margin_pct !== null ? fmtPct(c.est_margin_pct, 2) : "同步中"}</div>
+            <div class="exec-kpi-sub">财务实算净利率: <strong>${fmtPct(bookedRate, 2)}</strong></div>
           </div>
-
-          <div class="pacing-bars">
-            <div class="pacing-row">
-              <div class="pacing-label-row">
-                <span><strong>当前时间进度</strong>（已过 ${m.days_elapsed} / ${m.days_in_month} 天）</span>
-                <strong>${timePct.toFixed(1)}%</strong>
-              </div>
-              <div class="pacing-track"><div class="pacing-fill time" style="width:${Math.min(100, timePct)}%;"></div></div>
-            </div>
-            <div class="pacing-row">
-              <div class="pacing-label-row">
-                <span><strong>当前销售目标达成进度</strong>（${fmtUSD(mtd.net_sales, 0)} / ${fmtUSD(t.net_sales, 0)}）</span>
-                <span><strong>${salesAchPct.toFixed(1)}%</strong> <span class="tag ${pacingColor(salesPacingGap)}">${salesPacingGap >= 0 ? "快于进度 +" : "落后进度 "}${salesPacingGap.toFixed(1)}pp</span></span>
-              </div>
-              <div class="pacing-track">
-                <div class="pacing-fill ${pacingColor(salesPacingGap)}" style="width:${Math.min(100, salesAchPct)}%;"></div>
-                <div class="pacing-marker" style="left:${Math.min(100, timePct)}%;" title="当前时间进度线 ${timePct.toFixed(1)}%"></div>
-              </div>
-            </div>
-            <div class="pacing-row">
-              <div class="pacing-label-row">
-                <span><strong>当前利润目标达成进度</strong>（${fmtUSD(mtd.contrib_profit, 0)} / ${fmtUSD(t.contrib_profit, 0)}）</span>
-                <span><strong>${profitAchPct.toFixed(1)}%</strong> <span class="tag ${pacingColor(profitPacingGap)}">${profitPacingGap >= 0 ? "快于进度 +" : "落后进度 "}${profitPacingGap.toFixed(1)}pp</span></span>
-              </div>
-              <div class="pacing-track">
-                <div class="pacing-fill ${pacingColor(profitPacingGap)}" style="width:${Math.min(100, Math.max(0, profitAchPct))}%;"></div>
-                <div class="pacing-marker" style="left:${Math.min(100, timePct)}%;" title="当前时间进度线 ${timePct.toFixed(1)}%"></div>
-              </div>
-            </div>
+          <div class="cmp-4-grid">
+            <div class="cmp-item"><span>${cmp.dod_label}</span>${cmpSpan(cmp.dod_margin, { type: "pp" })}</div>
+            <div class="cmp-item"><span>${cmp.wow_label}</span>${cmpSpan(cmp.wow_margin, { type: "pp" })}</div>
+            <div class="cmp-item"><span>${cmp.yoy_label}</span>${cmpSpan(cmp.yoy_margin, { type: "pp" })}</div>
+            <div class="cmp-item"><span>${cmp.tgt_label}</span>${cmpSpan(cmp.tgt_margin, { type: "pp" })}</div>
           </div>
+        </div>
 
-          <div class="forecast-grid">
-            <div class="fcast-box">
-              <div class="kv-label">预计月底销售额</div>
-              <div class="kv-val">${fmtUSD(projSales, 0)}</div>
-              <div class="fcast-sub">预计达成 ${t.net_sales ? (projSales / t.net_sales * 100).toFixed(1) : "—"}%</div>
-            </div>
-            <div class="fcast-box">
-              <div class="kv-label">预计月底利润</div>
-              <div class="kv-val">${fmtUSD(projProfit, 0)}</div>
-              <div class="fcast-sub">预计达成 ${t.contrib_profit ? (projProfit / t.contrib_profit * 100).toFixed(1) : "—"}%</div>
-            </div>
-            <div class="fcast-box">
-              <div class="kv-label">剩余每天需完成销售额</div>
-              <div class="kv-val">${remSalesGap > 0 ? fmtUSD(reqDailySales, 0) : "已达标"}</div>
-              <div class="fcast-sub">${remSalesGap > 0 ? `缺口 ${fmtUSD(remSalesGap, 0)} / ${m.days_remaining}天` : `超额 +${fmtUSD(mtd.net_sales - t.net_sales, 0)}`}</div>
-            </div>
-            <div class="fcast-box">
-              <div class="kv-label">剩余可用广告预算</div>
-              <div class="kv-val" style="color:${remAdBudget < 0 ? "var(--critical)" : "inherit"};">${fmtUSD(remAdBudget, 0)}</div>
-              <div class="fcast-sub">${remAdBudget >= 0 ? `剩余日均可用 ${fmtUSD(remDailyAd, 0)}` : "已超月度预算，注意控费"}</div>
-            </div>
+        <div class="exec-kpi-card ${adRedlineBreached ? "alert-redline" : "ok-line"}">
+          <div class="exec-kpi-head"><span>广告总花费</span><span class="tag ${adRedlineBreached ? "bad" : "ok"}">${c.ad_ratio_pct !== null ? `占比 ${c.ad_ratio_pct.toFixed(1)}% / 红线${c.redline_pct.toFixed(0)}%` : "同步中"}</span></div>
+          <div>
+            <div class="exec-kpi-val">${fmtUSD(c.ad_spend, 0)}</div>
+            <div class="exec-kpi-sub">Google ${c.google_spend !== null ? fmtUSD(c.google_spend, 0) : "同步中"} · Meta ${fmtUSD(c.meta_spend, 0)}</div>
+          </div>
+          <div class="cmp-4-grid">
+            <div class="cmp-item"><span>${cmp.dod_label}</span>${cmpSpan(cmp.dod_ad, { invertGood: true })}</div>
+            <div class="cmp-item"><span>${cmp.wow_label}</span>${cmpSpan(cmp.wow_ad, { invertGood: true })}</div>
+            <div class="cmp-item"><span>${cmp.yoy_label}</span>${cmpSpan(cmp.yoy_ad, { invertGood: true })}</div>
+            <div class="cmp-item"><span>${cmp.tgt_label}</span>${cmpSpan(cmp.tgt_ad, { invertGood: true })}</div>
+          </div>
+        </div>
+
+        <div class="exec-kpi-card ${merHeadroom !== null && merHeadroom < 0.5 ? "alert-redline" : "ok-line"}">
+          <div class="exec-kpi-head"><span>全站 MER</span><span class="tag ${merHeadroom !== null && merHeadroom >= 0.5 ? "ok" : "warn"}">保本 ${fmtX(c.breakeven_mer)}</span></div>
+          <div>
+            <div class="exec-kpi-val">${c.mer_net !== null ? fmtX(c.mer_net) : "同步中"}</div>
+            <div class="exec-kpi-sub">退货前 MER: <strong>${c.mer_pre_ret !== null ? fmtX(c.mer_pre_ret) : "—"}</strong> · 余量 ${merHeadroom !== null ? (merHeadroom >= 0 ? "+" : "") + merHeadroom.toFixed(2) + "x" : "—"}</div>
+          </div>
+          <div class="cmp-4-grid">
+            <div class="cmp-item"><span>${cmp.dod_label}</span>${cmpSpan(cmp.dod_mer)}</div>
+            <div class="cmp-item"><span>${cmp.wow_label}</span>${cmpSpan(cmp.wow_mer)}</div>
+            <div class="cmp-item"><span>${cmp.yoy_label}</span>${cmpSpan(cmp.yoy_mer)}</div>
+            <div class="cmp-item"><span>${cmp.tgt_label}</span>${cmpSpan(cmp.tgt_mer)}</div>
           </div>
         </div>
       </div>
 
-      <!-- SECTION 1: 经营核心指标 -->
+      <!-- WIREFRAME ROW 2: DELLA vs BELLEZE Strategy, Pre-Return MER & Safety Space Cards -->
+      <div class="grid-2">
+        ${renderBrandExecCard("DELLA", db)}
+        ${renderBrandExecCard("BELLEZE", bb)}
+      </div>
+
+      <!-- 01. 核心经营指标 15 行双品牌对照表 -->
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title"><span class="sec-num">1</span> 经营核心指标 — ${esc(v.label)}</h2>
-            <div class="panel-sub">昨日口径为最新美西闭日 ${m.latest_closed_day}，环比对比前日 ${m.prev_closed_day}；本月累计为 2026-12-01 ~ ${m.latest_closed_day}（共 ${m.days_elapsed} 天）</div>
+            <h2 class="panel-title"><span class="sec-num">01</span> 经营核心指标双品牌明细 — ${esc(range.label)}</h2>
+            <div class="panel-sub">完整拆解商品毛额 → 折扣 → 退货 → 净销与各广告平台花费，同步展示广告费红线（DELLA ≤17% / BELLEZE ≤21%）与双效率 MER</div>
           </div>
-          <div style="display:flex;gap:8px;align-items:center;">
-            <span class="tag">${hasCustomTargets() ? "月度目标：自定义" : "月度目标：基准参考（右上角可改）"}</span>
+          <div class="pill-group">
+            <button class="btn btn-sm" data-preset-jump="yesterday">一键看昨日 12-29 精确表</button>
+            <button class="btn btn-sm" data-preset-jump="today">看今日盘中实时</button>
           </div>
         </div>
         <div class="panel-body">
@@ -933,443 +883,1044 @@
               <thead>
                 <tr>
                   <th>核心指标</th>
-                  <th class="num">昨日 (${m.latest_closed_day.slice(5)})</th>
-                  <th class="num">环比 (vs ${m.prev_closed_day.slice(5)})</th>
-                  <th class="num">本月累计 (MTD)</th>
-                  <th class="num">月度目标</th>
-                  <th class="num">达成率</th>
-                  ${v.isCombined ? `<th>DELLA / BELLEZE 拆解 (MTD)</th>` : ""}
+                  <th class="num">DELLA</th>
+                  <th class="num">BELLEZE</th>
+                  <th class="num">双品牌合计</th>
                 </tr>
               </thead>
               <tbody>
-                ${kpiRows
+                ${core15
                   .map(
-                    (r) => `<tr class="${r.highlight ? "row-highlight" : ""}">
+                    (r) => `<tr class="${r.bold ? "row-highlight" : ""}">
                       <td>
                         <strong>${esc(r.name)}</strong>
-                        ${r.sub ? `<div class="panel-sub" style="margin-top:1px;">${esc(r.sub)}</div>` : ""}
+                        ${r.sub ? `<div class="panel-sub">${esc(r.sub)}</div>` : ""}
                       </td>
-                      <td class="num"><strong>${r.yest}</strong></td>
-                      <td class="num">${r.delta}</td>
-                      <td class="num"><strong>${r.mtd}</strong></td>
-                      <td class="num">${r.target}</td>
-                      <td class="num">${renderAchCell(r.ach, r.achKind)}</td>
-                      ${v.isCombined ? `<td class="mono" style="color:var(--ink-secondary);">${esc(r.split)}</td>` : ""}
+                      <td class="num">${r.bold ? `<strong>${r.d}</strong>` : r.d}</td>
+                      <td class="num">${r.bold ? `<strong>${r.b}</strong>` : r.b}</td>
+                      <td class="num">${r.bold ? `<strong>${r.all}</strong>` : r.all}</td>
                     </tr>`
                   )
                   .join("")}
               </tbody>
             </table>
           </div>
-
-          ${
-            v.isCombined
-              ? `<div class="dual-compare-grid">
-                  ${[
-                    { key: "DELLA", obj: D, cls: "della", title: "DELLA 独立站 · HVAC / Mini Split", tg: getBrandTargets("DELLA") },
-                    { key: "BELLEZE", obj: B, cls: "belleze", title: "BELLEZE 独立站 · 家具 / 壁炉", tg: getBrandTargets("BELLEZE") },
-                  ]
-                    .map(({ key, obj, cls, title, tg }) => {
-                      const bm = obj.kpis.mtd;
-                      const bAch = tg.net_sales ? (bm.net_sales / tg.net_sales) * 100 : 0;
-                      return `<div class="brand-compare-card ${cls}" data-jump-brand="${key}">
-                        <div class="bc-head">
-                          <div>
-                            <span class="brand-pill ${cls}">${key}</span>
-                            <strong style="margin-left:6px;font-size:13.5px;">${title}</strong>
-                          </div>
-                          <span class="panel-sub">点击切入单品牌 →</span>
-                        </div>
-                        <div class="bc-stats">
-                          <div class="kv-item"><span class="kv-label">本月净销 (${bAch.toFixed(1)}%)</span><span class="kv-val">${fmtUSD(bm.net_sales, 0)}</span></div>
-                          <div class="kv-item"><span class="kv-label">广告花费</span><span class="kv-val">${fmtUSD(bm.ad_spend, 0)}</span></div>
-                          <div class="kv-item"><span class="kv-label">广告后贡献利润</span><span class="kv-val" style="color:var(--positive);">${fmtUSD(bm.contrib_profit, 0)} (${fmtPct(bm.contrib_margin_pct, 1)})</span></div>
-                          <div class="kv-item"><span class="kv-label">综合 MER / 保本</span><span class="kv-val">${fmtX(bm.mer)} / ${obj.profit.breakeven_mer}x</span></div>
-                        </div>
-                      </div>`;
-                    })
-                    .join("")}
-                </div>`
-              : ""
-          }
         </div>
       </div>
 
-      <!-- SECTION 2: 销售额增长与下滑归因 -->
+      <!-- 双套利润体系对账卡片 (Realtime Estimated vs Actual Booked + Calibration Variance) -->
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title"><span class="sec-num">2</span> 销售额增长与下滑归因 — 7 大核心影响因素</h2>
-            <div class="panel-sub">${
-              state.attrWindow === "7d"
-                ? "当前对比：近 7 日 (12/22–12/28) vs 前 7 日 (12/15–12/21) · 过滤单日偶发波动，准确锁定增长/下滑主因"
-                : `当前对比：昨日 (${m.latest_closed_day}) vs 前日 (${m.prev_closed_day}) · 定位最新闭日突发波动`
-            }</div>
-          </div>
-          <div class="mini-seg" id="attrWindowToggle">
-            <button class="mini-seg-btn ${state.attrWindow === "7d" ? "active" : ""}" data-win="7d">近7日 vs 前7日</button>
-            <button class="mini-seg-btn ${state.attrWindow === "daily" ? "active" : ""}" data-win="daily">昨日 vs 前日</button>
+            <h2 class="panel-title">双套利润核算体系（实时预估决策口径 vs 财务实际核算口径）</h2>
+            <div class="panel-sub">当日决策看「实时预估利润」，月度复盘与绩效考核看「实际核算利润」，并持续追踪估算偏差</div>
           </div>
         </div>
         <div class="panel-body">
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>影响因素</th>
-                  <th class="num">本期表现</th>
-                  <th class="num">对比基准</th>
-                  <th class="num">变化情况</th>
-                  <th>驱动判定</th>
-                  <th>量化明细${v.isCombined ? "（含双品牌拆解）" : ""}</th>
-                  <th>优先排查人</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${factors
-                  .map((f) => {
-                    const badge =
-                      f.delta_type === "stock"
-                        ? `<span class="delta ${f.current >= 95 ? "up" : "down"}">${f.current >= 95 ? "🟢" : "🔴"} ${fmtPct(f.current, 1)}</span>`
-                        : f.delta_type === "pp"
-                        ? deltaBadge(f.delta_pp, { type: "pp", digits: 2 })
-                        : deltaBadge(f.delta_pct, { type: "pct", digits: 1 });
-                    const splitPills =
-                      v.isCombined && f.della_item && f.belleze_item
-                        ? `<div style="margin-top:4px;display:flex;gap:6px;flex-wrap:wrap;">
-                            <span class="brand-pill della">DELLA ${
-                              f.delta_type === "pp"
-                                ? (f.della_item.delta_pp !== null ? `${f.della_item.delta_pp > 0 ? "+" : ""}${f.della_item.delta_pp.toFixed(2)}pp` : "—")
-                                : f.delta_type === "stock"
-                                ? fmtPct(f.della_item.current, 0)
-                                : f.della_item.delta_pct !== null
-                                ? `${f.della_item.delta_pct > 0 ? "+" : ""}${f.della_item.delta_pct.toFixed(1)}%`
-                                : "—"
-                            }</span>
-                            <span class="brand-pill belleze">BELLEZE ${
-                              f.belleze_item.anomaly_flag
-                                ? "埋点异常"
-                                : f.delta_type === "pp"
-                                ? (f.belleze_item.delta_pp !== null ? `${f.belleze_item.delta_pp > 0 ? "+" : ""}${f.belleze_item.delta_pp.toFixed(2)}pp` : "—")
-                                : f.delta_type === "stock"
-                                ? fmtPct(f.belleze_item.current, 0)
-                                : f.belleze_item.delta_pct !== null
-                                ? `${f.belleze_item.delta_pct > 0 ? "+" : ""}${f.belleze_item.delta_pct.toFixed(1)}%`
-                                : "—"
-                            }</span>
-                          </div>`
-                        : "";
-                    return `<tr>
-                      <td><strong>${esc(f.factor)}</strong></td>
-                      <td class="num"><strong>${formatFactorVal(f, f.current)}</strong></td>
-                      <td class="num">${formatFactorVal(f, f.previous)}</td>
-                      <td class="num">${badge}</td>
-                      <td>${factorVerdict(f)}</td>
-                      <td>
-                        <div style="font-size:12.5px;color:var(--ink-secondary);">${esc(f.detail)}</div>
-                        ${splitPills}
-                      </td>
-                      <td><span class="tag">${esc(f.owner)}</span></td>
-                    </tr>`;
-                  })
-                  .join("")}
-              </tbody>
-            </table>
-          </div>
-          <div class="disclaimer-note">
-            💡 <strong>归因排查原则</strong>：这里的责任人是<strong>优先排查人</strong>，用于第一时间建立排查闭环；最终原因还需要结合渠道结构、产品结构和页面行为数据交叉验证。
-          </div>
-        </div>
-      </div>
-
-      <!-- SECTION 3: 团队异常预警中心 -->
-      <div class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title"><span class="sec-num">3</span> 团队异常预警中心（系统自动扫描 · 共 ${v.alerts.length} 项）</h2>
-            <div class="panel-sub">每日闭日同步后自动筛选值得团队优先处理的经营、广告、商品、SEO 与库存异常；点击任意行展开真实证据明细表，状态可直接修改并保存</div>
-          </div>
-          <div class="pill-group" id="alertPrioPills">
-            <button class="filter-pill ${state.alertPrioFilter === "ALL" ? "active" : ""}" data-prio="ALL">全部 (${v.alerts.length})</button>
-            <button class="filter-pill ${state.alertPrioFilter === "P0" ? "active" : ""}" data-prio="P0">🔴 P0 (${p0Cnt})</button>
-            <button class="filter-pill ${state.alertPrioFilter === "P1" ? "active" : ""}" data-prio="P1">🟠 P1 (${p1Cnt})</button>
-            <button class="filter-pill ${state.alertPrioFilter === "P2" ? "active" : ""}" data-prio="P2">🟡 P2 (${p2Cnt})</button>
-          </div>
-        </div>
-        <div class="panel-body">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
-            <div class="pill-group" id="alertOwnerPills">
-              ${["ALL", "运营", "广告", "SEO"].map((ow) => `<button class="filter-pill ${state.alertOwnerFilter === ow ? "active" : ""}" data-owner="${ow}">${ow === "ALL" ? "全部负责人" : "负责人：" + ow}</button>`).join("")}
+          <div class="dual-profit-grid">
+            <div class="dp-box est">
+              <div class="kv-label">第一套 · 实时预估利润（12/1–28 全源对齐）</div>
+              <div class="kv-val" style="font-size:19px;margin:4px 0;">DELLA ${fmtUSD(dpD.realtime_est_mtd_28_profit, 0)} (${dpD.realtime_est_mtd_28_rate_pct}%) · BELLEZE ${fmtUSD(dpB.realtime_est_mtd_28_profit, 0)} (${dpB.realtime_est_mtd_28_rate_pct}%)</div>
+              <div class="panel-sub">12-29 当日 SKU 加权广告前利润率：DELLA <strong>${dpD.d29_sku_weighted_pre_ad_pct}%</strong>（SKU匹配 ${dpD.d29_sku_cost_coverage_pct}%）/ BELLEZE <strong>${dpB.d29_sku_weighted_pre_ad_pct}%</strong>（SKU匹配 ${dpB.d29_sku_cost_coverage_pct}%）</div>
             </div>
-            <span class="panel-sub">点击异常行可展开明细与行动建议</span>
-          </div>
-
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th style="width:76px;">优先级</th>
-                  <th style="width:82px;">品牌</th>
-                  <th>异常事项与量化证据</th>
-                  <th style="width:110px;">负责人</th>
-                  <th style="width:110px;">状态</th>
-                  <th style="width:78px;text-align:right;">证据</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${
-                  filteredAlerts.length
-                    ? filteredAlerts
-                        .map((a) => {
-                          const curSt = state.alertStatuses[a.id] || a.default_status;
-                          const prioCls = a.priority === "P0" ? "p0" : a.priority === "P1" ? "p1" : "p2";
-                          const prioDot = a.priority === "P0" ? "🔴" : a.priority === "P1" ? "🟠" : "🟡";
-                          const isExp = Boolean(state.expandedAlerts[a.id]);
-                          const bCls = a.brand === "DELLA" ? "della" : "belleze";
-                          return `
-                            <tr class="alert-main-row" data-alert-toggle="${esc(a.id)}" style="cursor:pointer;">
-                              <td><span class="tag ${prioCls}">${prioDot} ${esc(a.priority)}</span></td>
-                              <td><span class="brand-pill ${bCls}">${esc(a.brand)}</span></td>
-                              <td>
-                                <strong>${esc(a.title)}</strong>
-                                <div class="panel-sub" style="margin-top:2px;">${esc(a.summary)}</div>
-                              </td>
-                              <td><span class="tag">${esc(a.owner)}</span></td>
-                              <td onclick="event.stopPropagation();">
-                                <select class="status-select ${statusClass(curSt)}" data-alert-status="${esc(a.id)}">
-                                  ${statusOptions.map((opt) => `<option value="${opt}" ${curSt === opt ? "selected" : ""}>${opt}</option>`).join("")}
-                                </select>
-                              </td>
-                              <td style="text-align:right;"><button type="button" class="btn btn-ghost btn-sm">${isExp ? "收起 ▴" : "明细 ▾"}</button></td>
-                            </tr>
-                            ${
-                              isExp
-                                ? `<tr class="alert-expand-row">
-                                    <td colspan="6">
-                                      <div class="alert-rec-box"><strong>⚡ 优先处置建议：</strong>${esc(a.recommendation)}</div>
-                                      ${
-                                        a.table_rows && a.table_rows.length
-                                          ? `<div class="table-wrap"><table class="data-table">
-                                              <thead><tr>${a.table_columns.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
-                                              <tbody>${a.table_rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
-                                            </table></div>`
-                                          : ""
-                                      }
-                                    </td>
-                                  </tr>`
-                                : ""
-                            }`;
-                        })
-                        .join("")
-                    : `<tr><td colspan="6" class="empty-state">当前筛选条件下暂无异常项</td></tr>`
-                }
-              </tbody>
-            </table>
+            <div class="dp-box act">
+              <div class="kv-label">第二套 · 实际核算利润（公司 MSKU 成本表 · 截至 12-29）</div>
+              <div class="kv-val" style="font-size:19px;margin:4px 0;color:var(--positive);">DELLA ${fmtUSD(dpD.actual_booked_profit, 0)} (${dpD.actual_booked_rate_pct}%) · BELLEZE ${fmtUSD(dpB.actual_booked_profit, 0)} (${dpB.actual_booked_rate_pct}%)</div>
+              <div class="panel-sub">双品牌合计财务账面实算净利润 <strong>${fmtUSD(dpD.actual_booked_profit + dpB.actual_booked_profit, 0)}</strong>（账面净销 ${fmtUSD(dpD.actual_booked_sales + dpB.actual_booked_sales, 0)}）</div>
+            </div>
+            <div class="dp-box var">
+              <div class="kv-label">预估 vs 实际偏差校准（持续校正估算模型）</div>
+              <div class="kv-val" style="font-size:19px;margin:4px 0;">DELLA ${dpD.variance_pp >= 0 ? "+" : ""}${dpD.variance_pp}pp · BELLEZE ${dpB.variance_pp >= 0 ? "+" : ""}${dpB.variance_pp}pp</div>
+              <div class="panel-sub">实算高于预估（差异主因：MSKU表截至12-29发货入账跨期 & 退货时点差异），说明当前预估模型偏保守安全。</div>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- Daily Executive Trend Chart -->
+      <!-- WIREFRAME ROW 3: Monthly Progress Summary + Daily Trend Chart -->
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">12 月每日净销售额、广告花费、广告后贡献利润与综合 MER 走势</h2>
-            <div class="panel-sub">美西闭日 2026-12-01 ~ ${m.latest_closed_day} · 虚线为盈亏平衡 MER 警戒线（${v.profit.breakeven_mer.toFixed(2)}x）</div>
+            <h2 class="panel-title">本月经营进度速览 &amp; 每日营收/广告/MER 走势</h2>
+            <div class="panel-sub">本月已过 ${m.days_elapsed_shopify}/${m.days_in_month} 天（时间进度 ${timePct.toFixed(1)}%）；点击右侧按钮进入第二屏查看 DELLA 季节性+气温校正预测</div>
           </div>
+          <button class="btn btn-primary btn-sm" data-jump-tab="targets">进入第二屏：目标与月底预测 →</button>
         </div>
         <div class="panel-body">
-          <div id="chartDailyOverview" class="chart-box"></div>
+          <div class="forecast-grid" style="margin-top:0;padding-top:0;border-top:none;margin-bottom:14px;">
+            <div class="fcast-box"><div class="kv-label">时间进度</div><div class="kv-val">${timePct.toFixed(1)}%</div><div class="fcast-sub">剩余 ${m.days_remaining_shopify} 天</div></div>
+            <div class="fcast-box"><div class="kv-label">销售目标达成</div><div class="kv-val" style="color:${salesAch >= timePct - 5 ? "var(--positive)" : "var(--critical)"};">${salesAch.toFixed(1)}%</div><div class="fcast-sub">${fmtUSD(mtdSalesNow, 0)} / ${fmtUSD(tg.net_sales, 0)}</div></div>
+            <div class="fcast-box"><div class="kv-label">利润目标达成 (实算)</div><div class="kv-val" style="color:${profitAch >= timePct - 5 ? "var(--positive)" : "var(--critical)"};">${profitAch.toFixed(1)}%</div><div class="fcast-sub">${fmtUSD(bookedTot, 0)} / ${fmtUSD(tg.contrib_profit, 0)}</div></div>
+            <div class="fcast-box"><div class="kv-label">广告预算消耗</div><div class="kv-val" style="color:${budgetAch > timePct + 3 ? "var(--critical)" : "var(--positive)"};">${budgetAch.toFixed(1)}%</div><div class="fcast-sub">${fmtUSD(mtdAdNow, 0)} / ${fmtUSD(tg.ad_spend, 0)}</div></div>
+          </div>
+          <div id="chartOverviewDaily" class="chart-box-sm"></div>
+        </div>
+      </div>
+
+      <!-- WIREFRAME ROW 4: Today's Top 5 Anomalies ($ Impact) | Top 5 Growth Opportunities -->
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">🔴 经营异常 TOP 5（按影响金额排序）</h2>
+              <div class="panel-sub">优先聚焦影响金额最大的问题，点击查看排查详情或加入跟进</div>
+            </div>
+            <button class="btn btn-sm" data-jump-tab="alerts">全部 ${state.raw.anomalies_v4.length} 项 →</button>
+          </div>
+          <div class="panel-body">
+            ${topAnoms
+              .map(
+                (a) => `<div class="compact-item">
+                  <div class="compact-item-head">
+                    <div>
+                      <span class="tag ${a.priority.toLowerCase()}">${a.priority}</span>
+                      <span class="brand-pill ${a.brand === "DELLA" ? "della" : "belleze"}" style="margin-left:4px;">${a.brand}</span>
+                      <span class="tag" style="margin-left:4px;">${esc(a.category)}</span>
+                    </div>
+                    <strong style="color:var(--critical);font-size:12px;">${esc(a.impact_label)}</strong>
+                  </div>
+                  <div style="font-size:13px;font-weight:650;margin-bottom:3px;">${esc(a.title)}</div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <span class="panel-sub">跟进人：${esc(a.owners)}</span>
+                    <button class="btn btn-ghost btn-sm" data-quick-fu="${esc(a.id)}">+ 加入跟进</button>
+                  </div>
+                </div>`
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">🚀 增长机会 TOP 5（高确定性增量）</h2>
+              <div class="panel-sub">系统从商品矩阵、高 ROAS 素材、AI Referral 与站内搜空中自动提取</div>
+            </div>
+            <button class="btn btn-sm" data-jump-tab="products">进入商品分析 →</button>
+          </div>
+          <div class="panel-body">
+            ${topOpps
+              .map(
+                (o) => `<div class="compact-item">
+                  <div class="compact-item-head">
+                    <div>
+                      <span class="brand-pill ${o.brand === "BELLEZE" ? "belleze" : "della"}">${o.brand === "ALL" ? "双品牌" : o.brand}</span>
+                      <span class="tag ok" style="margin-left:4px;">${esc(o.upside_label)}</span>
+                    </div>
+                    <button class="btn btn-ghost btn-sm" data-jump-tab="${o.jump_tab}">下钻 →</button>
+                  </div>
+                  <div style="font-size:13px;font-weight:650;margin-bottom:2px;">${esc(o.title)}</div>
+                  <div class="panel-sub">${esc(o.detail)}</div>
+                </div>`
+              )
+              .join("")}
+          </div>
+        </div>
+      </div>
+
+      <!-- WIREFRAME ROW 5: Quick Omnichannel + Quick Top SKUs & Risk -->
+      <div class="grid-2">
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">全渠道流量与出单快照（${chSnapB} · 本月）</h2>
+              <div class="panel-sub">Shopify 原生末次非直接归因，点击进入第三屏切换三视角归因</div>
+            </div>
+            <button class="btn btn-sm" data-jump-tab="channels">进入第三屏 →</button>
+          </div>
+          <div class="panel-body">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>渠道</th><th class="num">流量</th><th class="num">订单</th><th class="num">销售额</th><th class="num">ROAS</th></tr></thead>
+                <tbody>
+                  ${quickChs
+                    .map(
+                      (ch) => `<tr>
+                        <td><strong>${esc(ch.label)}</strong></td>
+                        <td class="num">${fmtInt(ch.sessions)}</td>
+                        <td class="num">${fmtInt(ch.orders)}</td>
+                        <td class="num"><strong>${fmtUSD(ch.sales, 0)}</strong></td>
+                        <td class="num">${ch.roas !== null ? fmtX(ch.roas) : "—"}</td>
+                      </tr>`
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <div>
+              <h2 class="panel-title">核心商品销售 &amp; 库存/亏损风险快照</h2>
+              <div class="panel-sub">点击进入第五屏切换 8 大商品经营排行榜与集中度分析</div>
+            </div>
+            <button class="btn btn-sm" data-jump-tab="products">进入第五屏 →</button>
+          </div>
+          <div class="panel-body">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>风险/主力 SKU</th><th class="num">12月净销</th><th class="num">利润率</th><th class="num">可售天数</th></tr></thead>
+                <tbody>
+                  ${(riskSkus.length ? riskSkus : quickSkus)
+                    .map(
+                      (s) => `<tr>
+                        <td><span class="brand-pill ${s.brand === "DELLA" ? "della" : "belleze"}">${s.brand}</span> <span class="mono"><strong>${esc(s.sku)}</strong></span></td>
+                        <td class="num">${fmtUSD(s.mtd_sales, 0)}</td>
+                        <td class="num"><span class="tag ${s.profit_margin_pct < 0 ? "bad" : "ok"}">${fmtPct(s.profit_margin_pct, 1)}</span></td>
+                        <td class="num">${s.dos_days !== null ? (s.dos_days <= 45 ? `<span class="tag bad">${s.dos_days}天</span>` : `${s.dos_days}天`) : "—"}</td>
+                      </tr>`
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- WIREFRAME ROW 6: AI Executive Analysis | Team Follow-ups | Pending Leader Decisions -->
+      <div class="grid-3">
+        <div class="panel">
+          <div class="panel-header"><h2 class="panel-title">🤖 AI 经营分析摘要</h2></div>
+          <div class="panel-body" style="font-size:12.5px;line-height:1.65;color:var(--ink-secondary);">
+            <div class="compact-item"><strong>1. 规模与红线判断：</strong>DELLA 12月已超去年全月（$1.016M vs $984K），但广告费率 20.3% 突破 17% 红线（多花 ~$32.8K）；BELLEZE 广告费率 23.4% 略超 21% 红线。</div>
+            <div class="compact-item"><strong>2. 退货干扰拆解：</strong>DELLA 12/28–29 退货调整达 -$8,751，单日「退货前 MER」明显优于「净销 MER」，切忌把历史退款误判为当日广告恶化。</div>
+            <div class="compact-item"><strong>3. 结构性增长亮点：</strong>BELLEZE 12/28 自然搜索出 7 单 + AI Referral 2 单，Meta 视频/Catalog ROAS 9x–16x；DELLA Multi-Zone 净利率达 16.1% 远超单联 1.8%。</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">📋 团队跟进事项 (${state.followups.length})</h2>
+            <button class="btn btn-ghost btn-sm" data-jump-tab="tracker">管理 →</button>
+          </div>
+          <div class="panel-body">
+            ${
+              state.followups.length
+                ? state.followups
+                    .slice(0, 4)
+                    .map(
+                      (f) => `<div class="compact-item">
+                        <div class="compact-item-head">
+                          <span class="tag ${f.priority.toLowerCase()}">${f.priority} · ${f.brand}</span>
+                          <span class="tag ${f.status === "已完成" ? "ok" : "warn"}">${esc(f.status)}</span>
+                        </div>
+                        <div style="font-size:12.5px;font-weight:600;">${esc(f.title)}</div>
+                        <div class="panel-sub">${esc(f.owner)} · ${esc(f.impact_label)}</div>
+                      </div>`
+                    )
+                    .join("")
+                : `<div class="empty-state" style="padding:18px;">暂无已加入跟进事项，点击上方异常卡片「+ 加入跟进」即可建立团队闭环。</div>`
+            }
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header"><h2 class="panel-title">⚡ 待负责人决策事项 (${state.raw.decisions_v4.length})</h2></div>
+          <div class="panel-body">
+            ${state.raw.decisions_v4
+              .map(
+                (dec) => `<div class="compact-item">
+                  <div class="compact-item-head">
+                    <span class="tag ${dec.urgency.toLowerCase()}">${dec.urgency}</span>
+                    <span class="brand-pill ${dec.brand === "DELLA" ? "della" : "belleze"}">${dec.brand}</span>
+                  </div>
+                  <div style="font-size:12.5px;font-weight:700;margin-bottom:3px;">${esc(dec.title)}</div>
+                  <div class="panel-sub">${esc(dec.options)}</div>
+                </div>`
+              )
+              .join("")}
+          </div>
         </div>
       </div>
     `;
 
-    // Bind inline events
-    $("btnInlineEditTarget")?.addEventListener("click", openTargetsDrawer);
-    $("attrWindowToggle")?.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-win]");
-      if (!btn || btn.dataset.win === state.attrWindow) return;
-      state.attrWindow = btn.dataset.win;
-      renderOverview();
+    // Bind events
+    document.querySelectorAll("[data-jump-tab]").forEach((el) => {
+      el.addEventListener("click", () => switchTab(el.dataset.jumpTab));
     });
-    $("alertPrioPills")?.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-prio]");
-      if (!btn) return;
-      state.alertPrioFilter = btn.dataset.prio;
-      renderOverview();
+    document.querySelectorAll("[data-preset-jump]").forEach((el) => {
+      el.addEventListener("click", () => setDatePreset(el.dataset.presetJump));
     });
-    $("alertOwnerPills")?.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-owner]");
-      if (!btn) return;
-      state.alertOwnerFilter = btn.dataset.owner;
-      renderOverview();
-    });
-    document.querySelectorAll("[data-jump-brand]").forEach((el) => {
-      el.addEventListener("click", () => switchBrand(el.dataset.jumpBrand));
-    });
-    document.querySelectorAll("[data-alert-toggle]").forEach((tr) => {
-      tr.addEventListener("click", () => {
-        const id = tr.dataset.alertToggle;
-        state.expandedAlerts[id] = !state.expandedAlerts[id];
-        renderOverview();
-      });
-    });
-    document.querySelectorAll("[data-alert-status]").forEach((sel) => {
-      sel.addEventListener("change", () => {
-        const id = sel.dataset.alertStatus;
-        state.alertStatuses[id] = sel.value;
-        try { localStorage.setItem(ALERT_STATUS_KEY, JSON.stringify(state.alertStatuses)); } catch {}
-        renderHeaderMeta();
-        renderOverview();
-        showToast(`异常状态已更新为「${sel.value}」`);
+    document.querySelectorAll("[data-quick-fu]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const found = state.raw.anomalies_v4.find((x) => x.id === el.dataset.quickFu);
+        if (found) addFollowupFromAnomaly(found);
       });
     });
 
-    // Mount Daily Trend Chart (Dec 1..28)
-    const decDays = v.daily.filter((r) => r.day >= "2026-12-01");
+    // Render Overview Daily Trend Chart (Dec 1 ~ Dec 29)
+    const dRows = state.raw.daily_90d.DELLA.filter((r) => r.day >= "2026-12-01");
+    const bRows = state.raw.daily_90d.BELLEZE.filter((r) => r.day >= "2026-12-01");
+    const days = dRows.map((r) => r.day.slice(5));
+    const salesSer = dRows.map((r, i) => {
+      const ds = r.net_sales || 0, bs = (bRows[i] || {}).net_sales || 0;
+      return Math.round(state.brand === "DELLA" ? ds : state.brand === "BELLEZE" ? bs : ds + bs);
+    });
+    const adSer = dRows.map((r, i) => {
+      const da = r.ad_complete ? r.ad_spend : null;
+      const ba = (bRows[i] || {}).ad_complete ? bRows[i].ad_spend : null;
+      if (state.brand === "DELLA") return da !== null ? Math.round(da) : null;
+      if (state.brand === "BELLEZE") return ba !== null ? Math.round(ba) : null;
+      return da !== null && ba !== null ? Math.round(da + ba) : null;
+    });
+    const merSer = salesSer.map((s, i) => (adSer[i] && adSer[i] > 0 ? Number((s / adSer[i]).toFixed(2)) : null));
     const pal = palette();
-    mountChart("chartDailyOverview", {
+    mountChart("chartOverviewDaily", {
       tooltip: { trigger: "axis" },
-      legend: { data: ["净销售额 ($)", "广告花费 ($)", "广告后贡献利润 ($)", "综合 MER (x)"], textStyle: { color: pal.text }, bottom: 0 },
-      grid: { left: 58, right: 56, top: 36, bottom: 44 },
-      xAxis: { type: "category", data: decDays.map((r) => r.day.slice(5)), axisLabel: { color: pal.text } },
+      legend: { data: ["净销售额 ($)", "广告花费 ($)", "全站 MER"], textStyle: { color: pal.text }, bottom: 0 },
+      grid: { left: 56, right: 56, top: 24, bottom: 36 },
+      xAxis: { type: "category", data: days, axisLabel: { color: pal.text } },
       yAxis: [
-        { type: "value", name: "USD ($)", nameTextStyle: { color: pal.muted }, axisLabel: { color: pal.text, formatter: (val) => (Math.abs(val) >= 1000 ? (val / 1000).toFixed(0) + "k" : val) }, splitLine: { lineStyle: { color: pal.grid } } },
-        { type: "value", name: "MER (x)", nameTextStyle: { color: pal.muted }, axisLabel: { color: pal.text, formatter: (val) => val.toFixed(1) + "x" }, splitLine: { show: false } },
+        { type: "value", axisLabel: { color: pal.text, formatter: (v) => (v >= 1000 ? (v / 1000).toFixed(0) + "k" : v) }, splitLine: { lineStyle: { color: pal.grid } } },
+        { type: "value", axisLabel: { color: pal.text, formatter: "{value}x" }, splitLine: { show: false } },
       ],
       series: [
-        { name: "净销售额 ($)", type: "bar", data: decDays.map((r) => Number(r.net_sales.toFixed(0))), itemStyle: { color: pal.cobalt, borderRadius: [3, 3, 0, 0] }, barMaxWidth: 16 },
-        { name: "广告花费 ($)", type: "bar", data: decDays.map((r) => Number(r.ad_spend.toFixed(0))), itemStyle: { color: pal.amber, borderRadius: [3, 3, 0, 0] }, barMaxWidth: 12 },
-        { name: "广告后贡献利润 ($)", type: "line", smooth: true, data: decDays.map((r) => Number(r.contrib_profit.toFixed(0))), itemStyle: { color: pal.green }, lineStyle: { width: 2.5 } },
+        { name: "净销售额 ($)", type: "bar", data: salesSer, itemStyle: { color: pal.cobalt, borderRadius: [3, 3, 0, 0] } },
+        { name: "广告花费 ($)", type: "bar", data: adSer, itemStyle: { color: pal.amber, borderRadius: [3, 3, 0, 0] } },
         {
-          name: "综合 MER (x)",
-          type: "line",
-          yAxisIndex: 1,
-          smooth: true,
-          data: decDays.map((r) => (r.mer !== null ? Number(r.mer.toFixed(2)) : null)),
-          itemStyle: { color: pal.violet },
-          lineStyle: { width: 2, type: "dashed" },
+          name: "全站 MER", type: "line", yAxisIndex: 1, smooth: true, data: merSer,
+          itemStyle: { color: pal.green }, lineStyle: { width: 2.5 },
           markLine: {
             silent: true,
             symbol: "none",
-            data: [{ yAxis: v.profit.breakeven_mer, name: "保本线" }],
-            lineStyle: { color: pal.red, type: "dotted", width: 1.5 },
-            label: { position: "insideEndTop", formatter: `保本线 ${v.profit.breakeven_mer.toFixed(2)}x`, color: pal.red, fontSize: 11, fontWeight: 600 },
+            data: [
+              { yAxis: c.breakeven_mer, lineStyle: { type: "dashed", color: pal.red }, label: { position: "insideEndBottom", formatter: `保本 ${c.breakeven_mer.toFixed(2)}x`, color: pal.red } },
+              { yAxis: c.redline_mer, lineStyle: { type: "dotted", color: pal.amber }, label: { position: "insideEndTop", formatter: `红线 ${c.redline_mer.toFixed(2)}x`, color: pal.amber } },
+            ],
           },
         },
       ],
     });
   }
 
-  // ---------- TAB 2: 广告与归因 ----------
-  function renderAdsTab() {
-    const v = getActiveView();
-    const mtd = v.kpis.mtd;
-    const camps = state.campOnlyBad ? v.campaigns.below_breakeven_7d : v.campaigns.campaigns_7d;
+  // ---------- SCREEN 2: 本月经营目标完成情况 ----------
+  function renderTargetsTab() {
+    const m = state.raw.meta;
+    const mtdRange = { preset: "mtd", start: "2026-12-01", end: "2026-12-29", days: 29, isRealtime: false };
+    const mtdD = getBrandPeriodBundle("DELLA", mtdRange).cur;
+    const mtdB = getBrandPeriodBundle("BELLEZE", mtdRange).cur;
 
-    $("tab-ads").innerHTML = `
-      <div class="kpi-grid-4">
-        <div class="kpi-card">
-          <div class="kpi-label"><span>本月全渠道广告花费</span></div>
-          <div class="kpi-value">${fmtUSD(mtd.ad_spend, 0)}</div>
-          <div class="kpi-sub">Google ${fmtUSD(mtd.google_spend, 0)} · Meta ${fmtUSD(mtd.meta_spend, 0)}</div>
+    const dt = getBrandTargets("DELLA");
+    const bt = getBrandTargets("BELLEZE");
+    const ct = getCombinedTargets();
+
+    const dpD = state.raw.dual_profit.DELLA;
+    const dpB = state.raw.dual_profit.BELLEZE;
+    const seaD = state.raw.seasonality.DELLA;
+    const seaB = state.raw.seasonality.BELLEZE;
+
+    const timePct = (m.days_elapsed_shopify / m.days_in_month) * 100;
+    const remDays = m.days_remaining_shopify; // 2 days left (Dec 30-31)
+
+    function calcBrandForecast(mtd, t, dp, sea, cfg) {
+      const salesAch = t.net_sales > 0 ? (mtd.net_sales / t.net_sales) * 100 : 0;
+      const profitNow = dp.actual_booked_profit;
+      const profitAch = t.contrib_profit > 0 ? (profitNow / t.contrib_profit) * 100 : 0;
+      const budgetAch = t.ad_spend > 0 ? (mtd.ad_spend / t.ad_spend) * 100 : 0;
+
+      // Linear projection vs Seasonality + Weather adjusted projection!
+      const linSales = (mtd.net_sales / m.days_elapsed_shopify) * m.days_in_month;
+      const seaFactor = sea.yoy_rem_2d_ratio * (1 + (sea.weather_adj_pct || 0) / 100);
+      const adjSales = mtd.net_sales * (1 + seaFactor);
+      const adjProfit = profitNow * (adjSales / (mtd.net_sales || 1));
+
+      const salesGap = Math.max(0, t.net_sales - mtd.net_sales);
+      const profitGap = Math.max(0, t.contrib_profit - profitNow);
+      const remBudget = t.ad_spend - mtd.ad_spend;
+      const reqDailySales = remDays > 0 ? salesGap / remDays : 0;
+      const reqDailyProfit = remDays > 0 ? profitGap / remDays : 0;
+      const reqMer = remBudget > 0 && salesGap > 0 ? salesGap / remBudget : null;
+      const reqMargin = salesGap > 0 ? (profitGap / salesGap) * 100 : null;
+      const redlineRemAd = Math.max(0, salesGap * (cfg.ad_ratio_redline_pct / 100));
+
+      return {
+        salesAch, profitNow, profitAch, budgetAch, linSales, adjSales, adjProfit,
+        salesGap, profitGap, remBudget, reqDailySales, reqDailyProfit, reqMer, reqMargin, redlineRemAd,
+      };
+    }
+
+    const fD = calcBrandForecast(mtdD, dt, dpD, seaD, state.raw.strategy.DELLA);
+    const fB = calcBrandForecast(mtdB, bt, dpB, seaB, state.raw.strategy.BELLEZE);
+
+    const totMtdSales = mtdD.net_sales + mtdB.net_sales;
+    const totProfitNow = fD.profitNow + fB.profitNow;
+    const totAdNow = mtdD.ad_spend + mtdB.ad_spend;
+    const totAdjSales = fD.adjSales + fB.adjSales;
+    const totAdjProfit = fD.adjProfit + fB.adjProfit;
+    const totSalesGap = Math.max(0, ct.net_sales - totMtdSales);
+    const totProfitGap = Math.max(0, ct.contrib_profit - totProfitNow);
+
+    const tableRows13 = [
+      ["月度销售目标", fmtUSD(dt.net_sales, 0), fmtUSD(bt.net_sales, 0), fmtUSD(ct.net_sales, 0)],
+      ["本月累计净销售额 (12/1–29)", `<strong>${fmtUSD(mtdD.net_sales, 2)}</strong>`, `<strong>${fmtUSD(mtdB.net_sales, 2)}</strong>`, `<strong>${fmtUSD(totMtdSales, 2)}</strong>`],
+      ["销售目标达成率", `<span class="tag ${fD.salesAch >= timePct - 5 ? "ok" : "bad"}">${fD.salesAch.toFixed(1)}%</span>`, `<span class="tag ${fB.salesAch >= timePct - 5 ? "ok" : "bad"}">${fB.salesAch.toFixed(1)}%</span>`, `<strong>${(totMtdSales / ct.net_sales * 100).toFixed(1)}%</strong>`],
+      ["月度利润目标", fmtUSD(dt.contrib_profit, 0), fmtUSD(bt.contrib_profit, 0), fmtUSD(ct.contrib_profit, 0)],
+      ["本月利润累计（实际核算 MSKU）", `<strong>${fmtUSD(fD.profitNow, 0)}</strong> (${dpD.actual_booked_rate_pct}%)`, `<strong>${fmtUSD(fB.profitNow, 0)}</strong> (${dpB.actual_booked_rate_pct}%)`, `<strong>${fmtUSD(totProfitNow, 0)}</strong>`],
+      ["利润目标达成率", `<span class="tag ${fD.profitAch >= timePct - 5 ? "ok" : "bad"}">${fD.profitAch.toFixed(1)}%</span>`, `<span class="tag ${fB.profitAch >= timePct - 5 ? "ok" : "bad"}">${fB.profitAch.toFixed(1)}%</span>`, `<strong>${(totProfitNow / ct.contrib_profit * 100).toFixed(1)}%</strong>`],
+      ["月度广告预算（按 17% / 21% 红线）", fmtUSD(dt.ad_spend, 0), fmtUSD(bt.ad_spend, 0), fmtUSD(ct.ad_spend, 0)],
+      ["广告预算消耗率 (12/1–28)", `<span class="tag ${fD.budgetAch > timePct ? "bad" : "ok"}">${fD.budgetAch.toFixed(1)}% (${fmtUSD(mtdD.ad_spend, 0)})</span>`, `<span class="tag ${fB.budgetAch > timePct ? "warn" : "ok"}">${fB.budgetAch.toFixed(1)}% (${fmtUSD(mtdB.ad_spend, 0)})</span>`, `<strong>${(totAdNow / ct.ad_spend * 100).toFixed(1)}% (${fmtUSD(totAdNow, 0)})</strong>`],
+      ["月度时间进度", `${timePct.toFixed(1)}% (${m.days_elapsed_shopify}/31天)`, `${timePct.toFixed(1)}% (${m.days_elapsed_shopify}/31天)`, `${timePct.toFixed(1)}%`],
+      ["预计月底销售额（季节+气温校正）", `<strong>${fmtUSD(fD.adjSales, 0)}</strong> <span class="panel-sub">(线性 ${fmtUSD(fD.linSales, 0)})</span>`, `<strong>${fmtUSD(fB.adjSales, 0)}</strong> <span class="panel-sub">(线性 ${fmtUSD(fB.linSales, 0)})</span>`, `<strong>${fmtUSD(totAdjSales, 0)}</strong>`],
+      ["预计月底利润", `<strong>${fmtUSD(fD.adjProfit, 0)}</strong>`, `<strong>${fmtUSD(fB.adjProfit, 0)}</strong>`, `<strong>${fmtUSD(totAdjProfit, 0)}</strong>`],
+      ["剩余日均销售要求（剩 2 天）", fD.salesGap > 0 ? fmtUSD(fD.reqDailySales, 0) : "已达标", fB.salesGap > 0 ? fmtUSD(fB.reqDailySales, 0) : "已达标", totSalesGap > 0 ? fmtUSD(totSalesGap / remDays, 0) : "已达标"],
+      ["剩余日均利润要求（剩 2 天）", fD.profitGap > 0 ? fmtUSD(fD.reqDailyProfit, 0) : "已达标", fB.profitGap > 0 ? fmtUSD(fB.reqDailyProfit, 0) : "已达标", totProfitGap > 0 ? fmtUSD(totProfitGap / remDays, 0) : "已达标"],
+    ];
+
+    function renderProgressCard(bName, f, sea, cfg) {
+      const cls = bName === "DELLA" ? "della" : "belleze";
+      const sStatus = f.salesAch >= timePct - 3 ? "ok" : f.salesAch >= timePct - 12 ? "warn" : "bad";
+      const pStatus = f.profitAch >= timePct - 3 ? "ok" : f.profitAch >= timePct - 12 ? "warn" : "bad";
+      const bStatus = f.budgetAch > timePct + 2 ? "bad" : f.budgetAch > timePct - 3 ? "warn" : "ok";
+      const diag =
+        f.budgetAch > f.salesAch + 5
+          ? `⚠️ 广告预算消耗 (${f.budgetAch.toFixed(1)}%) 明显快于销售 (${f.salesAch.toFixed(1)}%) 与利润 (${f.profitAch.toFixed(1)}%) 达成进度——优先排查商品利润结构、折扣力度、集中退货与低效广告系列！`
+          : `✅ 预算消耗与业绩进度基本匹配，最后 ${remDays} 天严守 ${cfg.ad_ratio_redline_pct}% 广告费率红线冲刺达标。`;
+      return `
+        <div class="brand-exec-card ${cls}">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+            <div><span class="brand-pill ${cls}">${bName}</span> <strong style="margin-left:6px;">${bName} 月度经营进度（2026-12）</strong></div>
+            <span class="panel-sub">${esc(cfg.strategy_focus)}</span>
+          </div>
+          <div class="pacing-bars">
+            <div class="pacing-row">
+              <div class="pacing-label-row"><span><strong>时间进度</strong>（已过 ${m.days_elapsed_shopify}/31 天）</span><strong>${timePct.toFixed(1)}%</strong></div>
+              <div class="pacing-track"><div class="pacing-fill time" style="width:${Math.min(100, timePct)}%;"></div></div>
+            </div>
+            <div class="pacing-row">
+              <div class="pacing-label-row"><span><strong>销售目标</strong></span><span><strong>${f.salesAch.toFixed(1)}%</strong> ${sStatus === "bad" ? "🔴" : sStatus === "warn" ? "🟠" : "🟢"}</span></div>
+              <div class="pacing-track"><div class="pacing-fill ${sStatus}" style="width:${Math.min(100, f.salesAch)}%;"></div><div class="pacing-marker" style="left:${Math.min(100, timePct)}%;"></div></div>
+            </div>
+            <div class="pacing-row">
+              <div class="pacing-label-row"><span><strong>利润目标</strong></span><span><strong>${f.profitAch.toFixed(1)}%</strong> ${pStatus === "bad" ? "🔴" : pStatus === "warn" ? "🟠" : "🟢"}</span></div>
+              <div class="pacing-track"><div class="pacing-fill ${pStatus}" style="width:${Math.min(100, f.profitAch)}%;"></div><div class="pacing-marker" style="left:${Math.min(100, timePct)}%;"></div></div>
+            </div>
+            <div class="pacing-row">
+              <div class="pacing-label-row"><span><strong>广告预算消耗</strong></span><span><strong>${f.budgetAch.toFixed(1)}%</strong> ${bStatus === "bad" ? "🔴" : bStatus === "warn" ? "🟠" : "🟢"}</span></div>
+              <div class="pacing-track"><div class="pacing-fill ${bStatus}" style="width:${Math.min(100, f.budgetAch)}%;"></div><div class="pacing-marker" style="left:${Math.min(100, timePct)}%;"></div></div>
+            </div>
+          </div>
+          <div class="disclaimer-note" style="margin-top:12px;">${diag}</div>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>本月综合 MER vs 保本线</span></div>
-          <div class="kpi-value">${fmtX(mtd.mer)}</div>
-          <div class="kpi-sub">保本线 ${fmtX(v.profit.breakeven_mer)} · Bing ${fmtUSD(mtd.bing_spend, 0)}${mtd.pinterest_spend ? ` · Pin ${fmtUSD(mtd.pinterest_spend, 0)}` : ""}</div>
+      `;
+    }
+
+    $("tab-targets").innerHTML = `
+      <div class="grid-2">
+        ${renderProgressCard("DELLA", fD, seaD, state.raw.strategy.DELLA)}
+        ${renderProgressCard("BELLEZE", fB, seaB, state.raw.strategy.BELLEZE)}
+      </div>
+
+      <!-- 13-Metric Target Completion Table -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title"><span class="sec-num">02</span> 本月经营目标完成情况总表（2026-12）</h2>
+            <div class="panel-sub">目标支持随时自定义修改并即时重算达成率、缺口与剩余日均要求；本月净销售额已精确对齐至 12-29 美西闭日</div>
+          </div>
+          <button class="btn btn-primary btn-sm" id="btnTargetsEditInline">${hasCustomTargets() ? "已自定义目标 · 修改" : "设置月度目标"}</button>
         </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>低于保本线广告系列 (7日)</span></div>
-          <div class="kpi-value" style="color:var(--critical);">${v.campaigns.below_breakeven_7d.length} 个</div>
-          <div class="kpi-sub">7日合计消耗 ${fmtUSD(v.campaigns.below_be_spend_7d, 0)}</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>Attribuly 自然搜索归因占比</span></div>
-          <div class="kpi-value">${fmtPct(mtd.organic_share_pct, 1)}</div>
-          <div class="kpi-sub">Organic 归因额 ${fmtUSD(mtd.organic_revenue, 0)}</div>
+        <div class="panel-body">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>指标</th><th class="num">DELLA</th><th class="num">BELLEZE</th><th class="num">双品牌合计</th></tr></thead>
+              <tbody>
+                ${tableRows13.map((r) => `<tr><td><strong>${r[0]}</strong></td><td class="num">${r[1]}</td><td class="num">${r[2]}</td><td class="num">${r[3]}</td></tr>`).join("")}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
-      <div class="grid-2">
-        <div class="panel">
-          <div class="panel-header">
-            <div><h2 class="panel-title">12 月平台广告花费结构（官方账单口径）</h2><div class="panel-sub">Google / Meta 双户 / Bing / Pinterest 实测消耗</div></div>
+      <!-- 6-Dimension End-of-Month Forecast + DELLA Seasonality & NOAA Weather Adjustment -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">月底预测模块（含 DELLA HVAC 季节性、去年同期曲线与 NOAA 气温校正）</h2>
+            <div class="panel-sub">摒弃简单线性外推，结合 2025-12 末两日真实放量系数与美国订单加权气温预测给出可执行冲刺指标</div>
           </div>
-          <div class="panel-body"><div id="chartAdsMix" class="chart-box-sm"></div></div>
         </div>
-
-        <div class="panel">
-          <div class="panel-header">
-            <div><h2 class="panel-title">Attribuly 全渠道归因收入结构（12/1–12/28）</h2><div class="panel-sub">末次点击归因收入与官方广告花费对账</div></div>
+        <div class="panel-body">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>预测项目</th><th>DELLA（规模增长·稳利润 · 17%红线）</th><th>BELLEZE（扩大销售规模 · 21%红线）</th></tr></thead>
+              <tbody>
+                <tr><td><strong>按当前趋势预测</strong></td><td>季节+气温校正月底销 <strong>${fmtUSD(fD.adjSales, 0)}</strong> / 利润 <strong>${fmtUSD(fD.adjProfit, 0)}</strong>（较 2025-12 全月 ${fmtUSD(seaD.yoy_dec_total, 0)} 同比 <strong>${((fD.adjSales / seaD.yoy_dec_total - 1) * 100).toFixed(1)}%</strong>）</td><td>趋势预测月底销 <strong>${fmtUSD(fB.adjSales, 0)}</strong> / 利润 <strong>${fmtUSD(fB.adjProfit, 0)}</strong>（${seaB.yoy_dec_total > 0 ? `较 2025-12 全月 ${fmtUSD(seaB.yoy_dec_total, 0)} 同比 ${((fB.adjSales / seaB.yoy_dec_total - 1) * 100).toFixed(1)}%` : "2025-12 尚无同口径数据，按本月日均外推"}）</td></tr>
+                <tr><td><strong>目标缺口</strong></td><td>销售缺口 <strong>${fmtUSD(fD.salesGap, 0)}</strong> · 利润缺口 <strong>${fmtUSD(fD.profitGap, 0)}</strong></td><td>销售缺口 <strong>${fmtUSD(fB.salesGap, 0)}</strong> · 利润缺口 <strong>${fmtUSD(fB.profitGap, 0)}</strong></td></tr>
+                <tr><td><strong>剩余可用广告预算</strong></td><td>按月度预算剩余 <strong>${fmtUSD(fD.remBudget, 0)}</strong>（严守 17% 红线对应缺口上限 ${fmtUSD(fD.redlineRemAd, 0)}）</td><td>按月度预算剩余 <strong>${fmtUSD(fB.remBudget, 0)}</strong>（严守 21% 红线对应缺口上限 ${fmtUSD(fB.redlineRemAd, 0)}）</td></tr>
+                <tr><td><strong>达标日均要求（剩 ${remDays} 天）</strong></td><td>日均需完成净销 <strong>${fmtUSD(fD.reqDailySales, 0)}</strong> / 利润 <strong>${fmtUSD(fD.reqDailyProfit, 0)}</strong></td><td>日均需完成净销 <strong>${fmtUSD(fB.reqDailySales, 0)}</strong> / 利润 <strong>${fmtUSD(fB.reqDailyProfit, 0)}</strong></td></tr>
+                <tr><td><strong>剩余期间效率要求 (MER)</strong></td><td>${fD.reqMer !== null ? `需达 <strong>${fmtX(fD.reqMer)}</strong>（策略红线 ≥ 5.88x / 保本 3.74x）` : "预算余额不足，需严控低效花费"}</td><td>${fB.reqMer !== null ? `需达 <strong>${fmtX(fB.reqMer)}</strong>（策略红线 ≥ 4.76x / 保本 3.32x）` : "预算余额不足，需优先倾斜高 ROAS 视频/Catalog"}</td></tr>
+                <tr><td><strong>剩余期间利润率要求</strong></td><td>${fD.reqMargin !== null ? `剩余销售额需保持 <strong>${fmtPct(fD.reqMargin, 1)}</strong> 净利率（多推 16.1% Multi-Zone）` : "已达利润目标"}</td><td>${fB.reqMargin !== null ? `剩余销售额需保持 <strong>${fmtPct(fB.reqMargin, 1)}</strong> 净利率` : "已达利润目标"}</td></tr>
+              </tbody>
+            </table>
           </div>
-          <div class="panel-body">
-            <div class="table-wrap" style="max-height:255px;overflow-y:auto;">
-              <table class="data-table">
-                <thead><tr><th>渠道</th><th class="num">归因收入</th><th class="num">占比</th><th class="num">订单</th><th class="num">官方花费</th><th class="num">对账 ROAS</th></tr></thead>
-                <tbody>
-                  ${v.attribuly_mtd.channels
-                    .slice(0, 12)
-                    .map((c) => {
-                      const sh = v.attribuly_mtd.total_revenue ? (c.revenue / v.attribuly_mtd.total_revenue) * 100 : 0;
-                      return `<tr>
-                        <td><strong>${esc(c.channel)}</strong></td>
-                        <td class="num">${fmtUSD(c.revenue, 0)}</td>
-                        <td class="num">${sh.toFixed(1)}%</td>
-                        <td class="num">${fmtInt(c.orders)}</td>
-                        <td class="num">${c.spend !== null ? fmtUSD(c.spend, 0) : "—"}</td>
-                        <td class="num">${c.roas !== null ? fmtX(c.roas) : "—"}</td>
-                      </tr>`;
-                    })
-                    .join("")}
-                </tbody>
-              </table>
+
+          <div class="disclaimer-note" style="margin-top:14px;">
+            🌡️ <strong>DELLA 季节性与 NOAA 气温校正依据</strong>：${esc(seaD.model_note)}
+            <div class="weather-strip">
+              ${(seaD.forecast_days || [])
+                .map(
+                  (w) => `<div class="weather-day">
+                    <div class="mono"><strong>${w.day.slice(5)}</strong></div>
+                    <div style="font-size:15px;font-weight:800;margin:2px 0;">${w.tavg_f}°F</div>
+                    <div class="panel-sub">较常年 <strong style="color:${w.anomaly_f < 0 ? "var(--accent)" : "var(--warning)"};">${w.anomaly_f >= 0 ? "+" : ""}${w.anomaly_f}°F</strong></div>
+                    <div class="panel-sub">HDD65: ${w.hdd65}</div>
+                  </div>`
+                )
+                .join("")}
             </div>
           </div>
         </div>
+      </div>
+    `;
+
+    $("btnTargetsEditInline")?.addEventListener("click", openTargetsDrawer);
+  }
+
+  // ---------- SCREEN 3: 全渠道流量和出单分析 (3 Attribution Perspectives x 12 Channels) ----------
+  function renderChannelsTab() {
+    if (state.brand === "DELLA" || state.brand === "BELLEZE") state.chBrand = state.brand;
+    const b = state.chBrand;
+    const omni = state.raw.omnichannel[b];
+    const w = state.chWindow;
+    const winLabels = { mtd: "本月 MTD (12/1–29)", "14d": "近14天", "7d": "近7天", d29: "昨日 12-29", d28: "12-28 闭日", nov: "上月 2026-11" };
+
+    // Calculate total orders for active window
+    const rows = omni.channels.map((ch) => {
+      const wObj = ch.windows[w] || { orders: ch.orders, sales: ch.sales };
+      const useMtd = w === "mtd";
+      const ords = state.chView === "align_attribuly" ? ch.align_orders : wObj.orders;
+      const sales = state.chView === "align_attribuly" ? ch.align_sales : wObj.sales;
+      const sp = useMtd ? ch.spend : null;
+      const cpa = sp && ords > 0 ? sp / ords : null;
+      const roas = sp && sp > 0 ? sales / sp : null;
+      const cvr = useMtd && ch.sessions > 0 ? (ords / ch.sessions) * 100 : null;
+      return { ...ch, dispOrders: ords, dispSales: sales, dispSpend: sp, dispCpa: cpa, dispRoas: roas, dispCvr: cvr };
+    });
+
+    const b28 = state.raw.omnichannel.BELLEZE.d28_snapshot;
+    const d28 = state.raw.omnichannel.DELLA.d28_snapshot;
+
+    $("tab-channels").innerHTML = `
+      <!-- 3 Attribution Perspectives Guidance Card -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title"><span class="sec-num">03</span> 全渠道流量与出单分析 — 三种归因视角体系</h2>
+            <div class="panel-sub">严禁将 Google / Meta / Bing 平台自报转化直接相加（存在跨平台重复认领）；按管理用途清晰隔离三套口径</div>
+          </div>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+            <div class="mini-seg" id="chBrandSeg">
+              <button class="mini-seg-btn ${b === "DELLA" ? "active" : ""}" data-cb="DELLA">DELLA 渠道表</button>
+              <button class="mini-seg-btn ${b === "BELLEZE" ? "active" : ""}" data-cb="BELLEZE">BELLEZE 渠道表</button>
+            </div>
+            <div class="mini-seg" id="chViewSeg">
+              <button class="mini-seg-btn ${state.chView === "shopify" ? "active" : ""}" data-cv="shopify">① Shopify 原生归因 (12渠道)</button>
+              <button class="mini-seg-btn ${state.chView === "align_attribuly" ? "active" : ""}" data-cv="align_attribuly">② Align vs Attribuly 对照</button>
+              <button class="mini-seg-btn ${state.chView === "platform" ? "active" : ""}" data-cv="platform">③ 广告平台自报表现</button>
+            </div>
+          </div>
+        </div>
+        <div class="panel-body">
+          <div class="playbook-banner" style="margin-bottom:12px;">
+            <div><strong>视角 ① 真实经营结果 + Shopify 归因</strong><br/>确认全站真实订单与销售额，末次访问归因且非直接访问时对 Direct 降权（单数严格守恒）</div>
+            <div><strong>视角 ② 第一方归因 (Align v2 / Attribuly)</strong><br/>判断各渠道新客/老客贡献权重与多触点转化价值，用于预算结构分配</div>
+            <div><strong>视角 ③ 广告平台自报 (Google / Meta / Bing)</strong><br/>仅供投手优化出价与素材测试，<strong>严禁跨平台累加替代全站订单</strong></div>
+          </div>
+
+          ${
+            state.chView === "platform"
+              ? `<div class="table-wrap">
+                  <table class="data-table">
+                    <thead><tr><th>广告平台自报口径（不可跨平台相加）</th><th class="num">统计期花费</th><th class="num">点击</th><th class="num">平台自报转化</th><th class="num">平台自报回款</th><th class="num">平台 CPA</th><th class="num">平台 ROAS</th><th>统计窗口</th></tr></thead>
+                    <tbody>
+                      ${omni.platform_reported
+                        .map(
+                          (p) => `<tr>
+                            <td><strong>${esc(p.channel)}</strong></td>
+                            <td class="num"><strong>${fmtUSD(p.spend, 0)}</strong>${p.spend_mtd ? `<div class="panel-sub">MTD 实花 ${fmtUSD(p.spend_mtd, 0)}</div>` : ""}</td>
+                            <td class="num">${fmtInt(p.clicks)}</td>
+                            <td class="num">${p.conversions}</td>
+                            <td class="num"><strong>${fmtUSD(p.revenue, 0)}</strong></td>
+                            <td class="num">${p.cpa !== null ? fmtUSD(p.cpa, 0) : "—"}</td>
+                            <td class="num"><span class="tag ${p.roas >= 4 ? "ok" : p.roas < 2.5 ? "bad" : "warn"}">${p.roas !== null ? fmtX(p.roas) : "—"}</span></td>
+                            <td class="panel-sub">${esc(p.window)}</td>
+                          </tr>`
+                        )
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>`
+              : state.chView === "align_attribuly"
+              ? `<div class="table-wrap">
+                  <table class="data-table">
+                    <thead><tr><th>12 大标准渠道</th><th class="num">Shopify 原生单量</th><th class="num">Align v2 归因单</th><th class="num">Align 归因额</th><th class="num">Align 新客 / 老客</th><th class="num">Attribuly 归因单</th><th class="num">Attribuly 归因额</th><th class="num">官方实花 (MTD)</th></tr></thead>
+                    <tbody>
+                      ${rows
+                        .map(
+                          (r) => `<tr>
+                            <td><strong>${esc(r.label)}</strong></td>
+                            <td class="num">${fmtInt(r.orders)}</td>
+                            <td class="num"><strong>${fmtInt(r.align_orders)}</strong></td>
+                            <td class="num"><strong>${fmtUSD(r.align_sales, 0)}</strong></td>
+                            <td class="num">${fmtInt(r.new_orders)} 新 / ${fmtInt(r.returning_orders)} 老</td>
+                            <td class="num">${fmtInt(r.attribuly_orders)}</td>
+                            <td class="num">${fmtUSD(r.attribuly_sales, 0)}</td>
+                            <td class="num">${r.spend ? fmtUSD(r.spend, 0) : "—"}</td>
+                          </tr>`
+                        )
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>`
+              : `
+                <div class="toolbar-row">
+                  <div class="pill-group" id="chWinPills">
+                    ${Object.entries(winLabels)
+                      .map(([k, lbl]) => `<button class="filter-pill ${w === k ? "active" : ""}" data-cw="${k}">${lbl}</button>`)
+                      .join("")}
+                  </div>
+                  <span class="panel-sub">👆 点击任意渠道行，展开新老客拆分、新客 CAC、加购/跳出率、客单价与主要落地页</span>
+                </div>
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>渠道（点击展开下钻）</th>
+                        <th class="num">流量 (GA4 MTD)</th>
+                        <th class="num">流量占比</th>
+                        <th class="num">订单 (${winLabels[w]})</th>
+                        <th class="num">销售额</th>
+                        <th class="num">CVR</th>
+                        <th class="num">花费 (MTD)</th>
+                        <th class="num">CPA</th>
+                        <th class="num">ROAS</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${rows
+                        .map((r) => {
+                          const isExp = Boolean(state.expandedCh[b + "_" + r.code]);
+                          const isHighlight = r.code === "ai_referral" || r.code === "organic_search";
+                          return `
+                            <tr class="${isHighlight ? "row-highlight" : ""}" data-ch-toggle="${r.code}" style="cursor:pointer;">
+                              <td><strong>${esc(r.label)}</strong> ${r.code === "ai_referral" ? `<span class="tag ok">GEO新增长</span>` : ""}</td>
+                              <td class="num">${fmtInt(r.sessions)}</td>
+                              <td class="num">${fmtPct(r.traffic_share_pct, 1)}</td>
+                              <td class="num"><strong>${fmtInt(r.dispOrders)}</strong></td>
+                              <td class="num"><strong>${fmtUSD(r.dispSales, 0)}</strong></td>
+                              <td class="num">${r.dispCvr !== null ? fmtPct(r.dispCvr, 2) : "—"}</td>
+                              <td class="num">${r.dispSpend ? fmtUSD(r.dispSpend, 0) : "—"}</td>
+                              <td class="num">${r.dispCpa !== null ? fmtUSD(r.dispCpa, 0) : "—"}</td>
+                              <td class="num">${r.dispRoas !== null ? `<span class="tag ${r.dispRoas >= 3.5 ? "ok" : "warn"}">${fmtX(r.dispRoas)}</span>` : "—"}</td>
+                            </tr>
+                            ${
+                              isExp
+                                ? `<tr class="alert-expand-row">
+                                    <td colspan="9">
+                                      <div class="five-q-meta">
+                                        <div class="meta-chip-box"><div class="kv-label">新客 / 老客订单 (Align MTD)</div><div><strong>${fmtInt(r.new_orders)} 新客 · ${fmtInt(r.returning_orders)} 老客</strong></div></div>
+                                        <div class="meta-chip-box"><div class="kv-label">新客获客成本 (New CAC)</div><div><strong>${r.new_cac !== null ? fmtUSD(r.new_cac, 0) : "免费/无官方花费"}</strong></div></div>
+                                        <div class="meta-chip-box"><div class="kv-label">加购率 / 跳出率 (GA4)</div><div><strong>加购 ${r.atc_rate_pct !== null ? fmtPct(r.atc_rate_pct, 2) : "—"} · 跳出 ${r.bounce_rate_pct !== null ? fmtPct(r.bounce_rate_pct, 1) : "—"}</strong></div></div>
+                                        <div class="meta-chip-box"><div class="kv-label">渠道客单价 (AOV) &amp; 趋势</div><div><strong>${r.aov !== null ? fmtUSD(r.aov, 0) : "—"}</strong> <span class="panel-sub">(近7日 ${fmtInt(r.windows["7d"].orders)}单 · 上月 ${fmtInt(r.windows.nov.orders)}单)</span></div></div>
+                                      </div>
+                                      <div class="grid-2" style="margin-bottom:0;">
+                                        <div class="anom-list-box">
+                                          <h5>主要流量来源 (GA4 Source / Medium)</h5>
+                                          <ul>${(r.top_sources.length ? r.top_sources : [{ sm: "无细分来源", sessions: 0, purchases: 0 }]).map((s) => `<li><span class="mono">${esc(s.sm)}</span> — ${fmtInt(s.sessions)} 会话 / ${fmtInt(s.purchases)} 购买</li>`).join("")}</ul>
+                                        </div>
+                                        <div class="anom-list-box">
+                                          <h5>主要落地页与多模型对比</h5>
+                                          <ul>
+                                            <li>多模型单数：首次归因 <strong>${fmtInt(r.first_visit_orders)}</strong> · 末次 <strong>${fmtInt(r.orders)}</strong> · 线性 <strong>${r.linear_orders}</strong></li>
+                                            ${(r.top_landing_pages || []).slice(0, 3).map((lp) => `<li><span class="mono">${esc(lp.path)}</span>（${fmtInt(lp.sessions)} 会话 / ${fmtInt(lp.atc)} 加购）</li>`).join("")}
+                                          </ul>
+                                        </div>
+                                      </div>
+                                    </td>
+                                  </tr>`
+                                : ""
+                            }`;
+                        })
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>`
+          }
+
+          <div class="disclaimer-note">
+            ✨ <strong>真实单日归因亮点 (2026-12-28 末次非直接归因)</strong>：BELLEZE 当天 18 笔订单中，<strong>自然搜索贡献 ${fmtInt(b28.organic_search)} 单、AI Referral 贡献 ${fmtInt(b28.ai_referral)} 单</strong>（合计占比 50%！）；DELLA 当天 24 笔订单由 Google (${fmtInt(d28.google_ads)})、Email (${fmtInt(d28.email_sms)})、Referral (${fmtInt(d28.referral)}) 与自然搜索 (${fmtInt(d28.organic_search)}) 均衡贡献。建议 SEO/GEO 团队持续强化 AI 搜索可见度！
+          </div>
+        </div>
+      </div>
+    `;
+
+    $("chBrandSeg")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-cb]");
+      if (btn) { state.chBrand = btn.dataset.cb; renderChannelsTab(); }
+    });
+    $("chViewSeg")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-cv]");
+      if (btn) { state.chView = btn.dataset.cv; renderChannelsTab(); }
+    });
+    $("chWinPills")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-cw]");
+      if (btn) { state.chWindow = btn.dataset.cw; renderChannelsTab(); }
+    });
+    document.querySelectorAll("[data-ch-toggle]").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const key = b + "_" + tr.dataset.chToggle;
+        state.expandedCh[key] = !state.expandedCh[key];
+        renderChannelsTab();
+      });
+    });
+  }
+
+  // ---------- SCREEN 4: 经营异常预警中心 (按影响金额 $ 排序!) ----------
+  function renderAlertsTab() {
+    const allAnoms = state.raw.anomalies_v4.filter((a) => state.brand === "ALL" || a.brand === state.brand);
+    const filtered = allAnoms.filter((a) => {
+      if (state.alertCatFilter !== "ALL" && a.category !== state.alertCatFilter) return false;
+      if (state.alertPrioFilter !== "ALL" && a.priority !== state.alertPrioFilter) return false;
+      return true;
+    });
+    const totImpact = filtered.reduce((acc, a) => acc + (a.impact_usd || 0), 0);
+    const statusOpts = ["待处理", "排查中", "待分析", "待优化", "已解决"];
+
+    $("tab-alerts").innerHTML = `
+      <div class="kpi-grid-4">
+        <div class="kpi-card"><div class="kpi-label"><span>当前筛选异常总数</span><span class="tag p0">按影响金额降序</span></div><div class="kpi-value">${filtered.length} 项</div><div class="kpi-sub">覆盖销售 / 广告 / 转化 / SEO / 利润 5 大类</div></div>
+        <div class="kpi-card"><div class="kpi-label"><span>累计预估影响金额</span><span class="tag bad">高管优先排序依据</span></div><div class="kpi-value" style="color:var(--critical);">${fmtUSD(totImpact, 0)}</div><div class="kpi-sub">优先集中兵力解决影响金额 Top 3 问题</div></div>
+        <div class="kpi-card"><div class="kpi-label"><span>P0 级紧急红线异常</span><span class="tag p0">立即处置</span></div><div class="kpi-value">${filtered.filter((a) => a.priority === "P0").length} 项</div><div class="kpi-sub">含广告费率超红线、高额支付拒付、退货亏损</div></div>
+        <div class="kpi-card"><div class="kpi-label"><span>已转团队跟进事项</span><span class="tag ok">双向同步经验库</span></div><div class="kpi-value">${state.followups.length} 项</div><div class="kpi-sub">点击下方「加入跟进事项」立即落盘追踪</div></div>
       </div>
 
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">近 7 日各平台广告系列 ROAS 盈亏排查表（12/22–12/28）</h2>
-            <div class="panel-sub">标红项为花费 ≥ $200 且平台 ROAS 低于品牌保本线（DELLA 3.74x / BELLEZE 3.32x）的优先优化系列</div>
+            <h2 class="panel-title"><span class="sec-num">04</span> 经营异常预警中心（按预估影响金额从大到小排列）</h2>
+            <div class="panel-sub">每条异常自动整合多源线索（流量/设备加购/广告/退货/SKU），直接给出排查步骤、跟进人与证据明细</div>
           </div>
-          <label class="checkbox-row" style="margin:0;">
-            <input type="checkbox" id="chkOnlyBadCamp" ${state.campOnlyBad ? "checked" : ""} />
-            <span>仅看低于盈亏平衡线 (${v.campaigns.below_breakeven_7d.length})</span>
-          </label>
+          <div class="pill-group" id="alertPrioBar">
+            ${["ALL", "P0", "P1", "P2"].map((p) => `<button class="filter-pill ${state.alertPrioFilter === p ? "active" : ""}" data-ap="${p}">${p === "ALL" ? "全部级别" : p}</button>`).join("")}
+          </div>
         </div>
         <div class="panel-body">
-          <div class="table-wrap" style="max-height:420px;overflow-y:auto;">
+          <div class="toolbar-row">
+            <div class="pill-group" id="alertCatBar">
+              ${["ALL", "销售异常", "广告异常", "转化异常", "SEO异常", "利润异常"].map((cat) => `<button class="filter-pill ${state.alertCatFilter === cat ? "active" : ""}" data-ac="${cat}">${cat === "ALL" ? "全部 5 大异常类型" : cat}</button>`).join("")}
+            </div>
+          </div>
+
+          ${
+            filtered.length
+              ? filtered
+                  .map((a) => {
+                    const isExp = Boolean(state.expandedAlerts[a.id]);
+                    const curSt = state.alertStatuses[a.id] || a.default_status;
+                    const inFu = state.followups.some((f) => f.source_id === a.id);
+                    const dot = a.priority === "P0" ? "🔴" : a.priority === "P1" ? "🟠" : "🟡";
+                    return `
+                      <div class="anom-card ${a.priority.toLowerCase()}">
+                        <div class="anom-top">
+                          <div>
+                            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:5px;">
+                              <span class="tag ${a.priority.toLowerCase()}">${dot} ${a.priority}</span>
+                              <span class="brand-pill ${a.brand === "DELLA" ? "della" : "belleze"}">${a.brand}</span>
+                              <span class="tag">${esc(a.category)}</span>
+                            </div>
+                            <h3 style="margin:0 0 4px;font-size:15px;font-weight:750;">${esc(a.title)}</h3>
+                            <div style="font-size:13px;color:var(--ink-secondary);">${esc(a.metric_compare)}</div>
+                          </div>
+                          <div style="display:flex;flex-direction:column;align-items:flex-end;gap:6px;">
+                            <span class="anom-impact-pill">💰 ${esc(a.impact_label)}</span>
+                            <select class="status-select ${curSt === "已解决" ? "st-done" : curSt === "排查中" ? "st-doing" : "st-todo"}" data-ast="${esc(a.id)}">
+                              ${statusOpts.map((o) => `<option value="${o}" ${curSt === o ? "selected" : ""}>${o}</option>`).join("")}
+                            </select>
+                          </div>
+                        </div>
+
+                        <div class="anom-cols">
+                          <div class="anom-list-box">
+                            <h5>🔍 系统发现（多源交叉线索）</h5>
+                            <ul>${a.findings.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>
+                          </div>
+                          <div class="anom-list-box">
+                            <h5>🛠️ 建议排查动作</h5>
+                            <ul>${a.checklist.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
+                          </div>
+                        </div>
+
+                        <div class="anom-footer">
+                          <span style="font-size:12.5px;"><strong>建议跟进人：</strong><span class="tag">${esc(a.owners)}</span></span>
+                          <div style="display:flex;gap:8px;">
+                            <button class="btn btn-sm" data-aexp="${esc(a.id)}">${isExp ? "收起详细数据 ▴" : "查看详细数据 ▾"}</button>
+                            <button class="btn ${inFu ? "btn-ghost" : "btn-primary"} btn-sm" data-afu="${esc(a.id)}">${inFu ? "✓ 已在跟进事项" : "+ 加入跟进事项"}</button>
+                          </div>
+                        </div>
+
+                        ${
+                          isExp && a.table_rows && a.table_rows.length
+                            ? `<div class="table-wrap" style="margin-top:12px;">
+                                <table class="data-table">
+                                  <thead><tr>${a.table_columns.map((col) => `<th>${esc(col)}</th>`).join("")}</tr></thead>
+                                  <tbody>${a.table_rows.map((row) => `<tr>${row.map((cell) => `<td>${esc(cell)}</td>`).join("")}</tr>`).join("")}</tbody>
+                                </table>
+                              </div>`
+                            : ""
+                        }
+                      </div>`;
+                  })
+                  .join("")
+              : `<div class="empty-state">当前筛选条件下暂无异常项</div>`
+          }
+        </div>
+      </div>
+    `;
+
+    $("alertCatBar")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ac]");
+      if (btn) { state.alertCatFilter = btn.dataset.ac; renderAlertsTab(); }
+    });
+    $("alertPrioBar")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ap]");
+      if (btn) { state.alertPrioFilter = btn.dataset.ap; renderAlertsTab(); }
+    });
+    document.querySelectorAll("[data-aexp]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.expandedAlerts[btn.dataset.aexp] = !state.expandedAlerts[btn.dataset.aexp];
+        renderAlertsTab();
+      });
+    });
+    document.querySelectorAll("[data-afu]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const found = state.raw.anomalies_v4.find((x) => x.id === btn.dataset.afu);
+        if (found) addFollowupFromAnomaly(found);
+      });
+    });
+    document.querySelectorAll("[data-ast]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        state.alertStatuses[sel.dataset.ast] = sel.value;
+        try { localStorage.setItem(ALERT_STATUS_KEY, JSON.stringify(state.alertStatuses)); } catch {}
+        renderAlertsTab();
+        showToast(`异常状态已更新为「${sel.value}」`);
+      });
+    });
+  }
+
+  // ---------- SCREEN 5: 商品经营分析 (8 Rankings + 5 Concentration Metrics + Weekly Matrix) ----------
+  function renderProductsTab() {
+    const p4 = state.raw.product_analysis_v4;
+    const pbMap = {};
+    (p4.playbook || []).forEach((p) => { pbMap[p.code] = p; });
+
+    const baseItems = p4.items.filter((x) => state.brand === "ALL" || x.brand === state.brand);
+    const q = (state.prodSearch || "").trim().toLowerCase();
+    const searched = q ? baseItems.filter((x) => x.sku.toLowerCase().includes(q) || x.title.toLowerCase().includes(q)) : baseItems;
+
+    // 8 Executive Rankings + 9th Weekly Collaborative Matrix view!
+    const RANK_MODES = [
+      { id: "sales_top20", label: "销售额 TOP 20", desc: "哪些核心商品支撑着大盘生意" },
+      { id: "profit_top20", label: "利润贡献 TOP 20", desc: "哪些商品真正在为公司赚钱" },
+      { id: "growth_top20", label: "销售增长 TOP 20", desc: "近7天 vs 前7天正在快速起量的新潜力款" },
+      { id: "decline_top20", label: "销售下滑 TOP 20", desc: "近7天 vs 前7天掉量明显的核心预警款" },
+      { id: "ad_top20", label: "广告消耗 TOP 20", desc: "广告预算最集中的商品与投产比效率" },
+      { id: "loss_top20", label: "亏损商品 TOP 20", desc: "正在侵蚀全站利润的负毛利/亏损 SKU" },
+      { id: "high_cvr_low_traffic", label: "高转化低流量", desc: "具备放量机会的高利高转潜力款" },
+      { id: "high_sales_low_stock", label: "高销量低库存", desc: "可能面临断货的高危爆款（立即控广告）" },
+      { id: "weekly_matrix", label: "周会协同矩阵 (5策略)", desc: "全员共用跨岗协同策略表（广告/运营/SEO）" },
+    ];
+
+    let displayRows = searched.slice();
+    const m = state.prodRankMode;
+    if (m === "sales_top20") displayRows = displayRows.sort((a, b) => b.mtd_sales - a.mtd_sales).slice(0, 20);
+    else if (m === "profit_top20") displayRows = displayRows.sort((a, b) => b.profit_usd - a.profit_usd).slice(0, 20);
+    else if (m === "growth_top20") displayRows = displayRows.filter((x) => x.wow_delta_usd > 0).sort((a, b) => b.wow_delta_usd - a.wow_delta_usd).slice(0, 20);
+    else if (m === "decline_top20") displayRows = displayRows.filter((x) => x.wow_delta_usd < 0).sort((a, b) => a.wow_delta_usd - b.wow_delta_usd).slice(0, 20);
+    else if (m === "ad_top20") displayRows = displayRows.filter((x) => x.ad_spend > 0).sort((a, b) => b.ad_spend - a.ad_spend).slice(0, 20);
+    else if (m === "loss_top20") displayRows = displayRows.filter((x) => x.profit_usd < 0 || x.profit_margin_pct < 0).sort((a, b) => a.profit_usd - b.profit_usd).slice(0, 20);
+    else if (m === "high_cvr_low_traffic") displayRows = displayRows.filter((x) => x.strategy_code === "scale_gem" || (x.profit_margin_pct >= 10 && x.ad_spend < 400 && x.mtd_sales >= 2000)).sort((a, b) => b.mtd_sales - a.mtd_sales).slice(0, 25);
+    else if (m === "high_sales_low_stock") displayRows = displayRows.filter((x) => x.strategy_code === "protect_stock" || (x.dos_days !== null && x.dos_days <= 60 && x.mtd_sales >= 1000)).sort((a, b) => (a.dos_days ?? 999) - (b.dos_days ?? 999)).slice(0, 25);
+    else if (m === "weekly_matrix") {
+      if (state.prodStrategyFilter !== "ALL") displayRows = displayRows.filter((x) => x.strategy_code === state.prodStrategyFilter);
+      displayRows = displayRows.sort((a, b) => b.mtd_sales - a.mtd_sales);
+    }
+
+    // Concentration panel for active brand (or both side by side)
+    const cD = p4.concentration.DELLA;
+    const cB = p4.concentration.BELLEZE;
+    const activeConc = state.brand === "BELLEZE" ? cB : cD;
+    const concBrandLabel = state.brand === "ALL" ? "DELLA（右附 BELLEZE）" : state.brand;
+
+    const stratCounts = {};
+    baseItems.forEach((r) => { stratCounts[r.strategy_code] = (stratCounts[r.strategy_code] || 0) + 1; });
+
+    const curModeObj = RANK_MODES.find((x) => x.id === m) || RANK_MODES[0];
+
+    const catPnl = [
+      ...(state.brand !== "BELLEZE" ? (state.raw.category_pnl.DELLA || []).map((x) => ({ ...x, brand: "DELLA" })) : []),
+      ...(state.brand !== "DELLA" ? (state.raw.category_pnl.BELLEZE || []).map((x) => ({ ...x, brand: "BELLEZE" })) : []),
+    ].sort((a, b) => (b.net_sales || 0) - (a.net_sales || 0));
+
+    $("tab-products").innerHTML = `
+      <!-- 商品集中度 5 大核心指标 -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">商品集中度与核心依赖风险监控 — ${concBrandLabel}</h2>
+            <div class="panel-sub">若头部少数商品贡献绝大部分利润，则其库存、广告和转化波动必须纳入最高优先级预警</div>
+          </div>
+          <button class="btn btn-sm" id="btnExportProdCsv">导出当前榜单 (CSV)</button>
+        </div>
+        <div class="panel-body">
+          <div class="conc-grid-5">
+            <div class="conc-box">
+              <div class="kv-label">TOP 5 销售额占比</div>
+              <div class="kv-val" style="font-size:20px;margin:4px 0;">${activeConc.top5_sales_share_pct}%</div>
+              <div class="panel-sub">${state.brand === "ALL" ? `BELLEZE: ${cB.top5_sales_share_pct}%` : `覆盖 ${activeConc.sku_count} 款动销 SKU`}</div>
+            </div>
+            <div class="conc-box">
+              <div class="kv-label">TOP 10 利润贡献占比</div>
+              <div class="kv-val" style="font-size:20px;margin:4px 0;color:${activeConc.top10_profit_share_pct >= 65 ? "var(--warning)" : "var(--positive)"};">${activeConc.top10_profit_share_pct}%</div>
+              <div class="panel-sub">${state.brand === "ALL" ? `BELLEZE: ${cB.top10_profit_share_pct}%` : "正利润 SKU 集中度"}</div>
+            </div>
+            <div class="conc-box">
+              <div class="kv-label">TOP 10 广告花费占比</div>
+              <div class="kv-val" style="font-size:20px;margin:4px 0;">${activeConc.top10_ad_share_pct}%</div>
+              <div class="panel-sub">${state.brand === "ALL" ? `BELLEZE: ${cB.top10_ad_share_pct}%` : "Google Shopping 预算集中度"}</div>
+            </div>
+            <div class="conc-box">
+              <div class="kv-label">新品销售额占比 (近半年)</div>
+              <div class="kv-val" style="font-size:20px;margin:4px 0;">${activeConc.new_product_sales_share_pct}%</div>
+              <div class="panel-sub">${state.brand === "ALL" ? `BELLEZE: ${cB.new_product_sales_share_pct}%` : "2026-07 后上线新品"}</div>
+            </div>
+            <div class="conc-box">
+              <div class="kv-label">非广告商品销售额占比</div>
+              <div class="kv-val" style="font-size:20px;margin:4px 0;color:var(--positive);">${activeConc.non_ad_sales_share_pct}%</div>
+              <div class="panel-sub">${state.brand === "ALL" ? `BELLEZE: ${cB.non_ad_sales_share_pct}%` : "自然/站内关联转化贡献"}</div>
+            </div>
+          </div>
+          <div class="panel-sub">🛡️ <strong>最高优先级守护 Top 3 利润单品（${state.brand === "BELLEZE" ? "BELLEZE" : "DELLA"}）</strong>：${(activeConc.top3_profit_skus || []).map((t) => `<span class="tag">${esc(t.sku)} (${fmtUSD(t.profit_usd, 0)}${t.dos_days !== null ? ` · ${t.dos_days}天` : ""})</span>`).join(" ")}</div>
+        </div>
+      </div>
+
+      <!-- 05. 八大商品经营排行榜 + 周会协同矩阵 -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title"><span class="sec-num">05</span> 商品经营排行榜 — ${esc(curModeObj.label)}</h2>
+            <div class="panel-sub">${esc(curModeObj.desc)}（共展示 ${displayRows.length} 款 SKU）</div>
+          </div>
+          <input id="prodSearchInp" class="input" style="width:230px;padding:6px 10px;" placeholder="搜索 SKU / 商品名称..." value="${esc(state.prodSearch)}" />
+        </div>
+        <div class="panel-body">
+          <div class="pill-group" id="prodRankBar" style="margin-bottom:14px;">
+            ${RANK_MODES.map((rm) => `<button class="filter-pill ${m === rm.id ? "active" : ""}" data-rm="${rm.id}">${rm.label}</button>`).join("")}
+          </div>
+
+          ${
+            m === "weekly_matrix"
+              ? `<div class="strategy-cards" id="weeklyStratCards">
+                  ${(p4.playbook || [])
+                    .map(
+                      (pb) => `<div class="strat-card ${state.prodStrategyFilter === pb.code ? "active" : ""}" data-ws="${pb.code}">
+                        <div class="strat-head"><span class="tag ${pb.badge_cls}">${esc(pb.label)}</span><span class="strat-count">${stratCounts[pb.code] || 0}</span></div>
+                        <div class="strat-actions">
+                          <div><strong>广告：</strong>${esc(pb.ads_action)}</div>
+                          <div><strong>运营：</strong>${esc(pb.ops_action)}</div>
+                          <div><strong>SEO：</strong>${esc(pb.seo_action)}</div>
+                        </div>
+                      </div>`
+                    )
+                    .join("")}
+                </div>`
+              : ""
+          }
+
+          <div class="table-wrap" style="max-height:520px;overflow-y:auto;">
             <table class="data-table">
               <thead>
                 <tr>
-                  ${v.isCombined ? `<th>品牌</th>` : ""}
-                  <th>平台</th>
-                  <th>广告系列</th>
-                  <th class="num">近7日花费</th>
-                  <th class="num">平台转化额</th>
-                  <th class="num">ROAS</th>
-                  <th class="num">点击</th>
-                  <th>盈亏状态</th>
+                  <th>商品 (SKU / 名称)</th>
+                  <th class="num">12月销售额</th>
+                  <th class="num">利润率</th>
+                  <th class="num">贡献利润</th>
+                  <th class="num">广告费</th>
+                  <th class="num">转化率</th>
+                  <th class="num">可售库存</th>
+                  <th class="num">可售天数</th>
+                  <th>近7日环比 / 策略</th>
                 </tr>
               </thead>
               <tbody>
-                ${camps
-                  .map((c) => {
-                    const bad = c.spend_7d >= 200 && c.below_breakeven;
-                    const br = c.brand || state.brand;
-                    return `<tr>
-                      ${v.isCombined ? `<td><span class="brand-pill ${br === "DELLA" ? "della" : "belleze"}">${br}</span></td>` : ""}
-                      <td><span class="tag">${esc(c.platform)}</span></td>
-                      <td class="cell-trunc" title="${esc(c.campaign)}"><strong>${esc(c.campaign)}</strong></td>
-                      <td class="num">${fmtUSD(c.spend_7d, 0)}</td>
-                      <td class="num">${fmtUSD(c.revenue_7d, 0)}</td>
-                      <td class="num"><span class="tag ${bad ? "bad" : c.roas_7d >= c.breakeven_mer ? "ok" : ""}">${fmtX(c.roas_7d)}</span></td>
-                      <td class="num">${fmtInt(c.clicks_7d)}</td>
-                      <td>${bad ? `<span class="tag bad">🔴 低于保本线 (${c.breakeven_mer}x)</span>` : c.roas_7d >= c.breakeven_mer ? `<span class="tag ok">🟢 盈利</span>` : `<span class="tag warn">🟡 观察</span>`}</td>
-                    </tr>`;
-                  })
+                ${
+                  displayRows.length
+                    ? displayRows
+                        .map((r) => {
+                          const pb = pbMap[r.strategy_code] || { label: "核心主力", badge_cls: "neutral", ads_action: "", ops_action: "" };
+                          const dosHtml =
+                            r.dos_days === null || r.dos_days === undefined
+                              ? "—"
+                              : r.dos_days === 0
+                              ? `<span class="tag bad">0天 (断货)</span>`
+                              : r.dos_days <= 45
+                              ? `<span class="tag bad">${r.dos_days}天</span>`
+                              : r.dos_days >= 365
+                              ? `<span class="tag warn">&gt;365天</span>`
+                              : `${r.dos_days}天`;
+                          return `<tr>
+                            <td style="min-width:230px;">
+                              <div><span class="brand-pill ${r.brand === "DELLA" ? "della" : "belleze"}">${r.brand}</span> <span class="mono"><strong>${esc(r.sku)}</strong></span> ${r.is_new ? `<span class="tag ok">新品</span>` : ""}</div>
+                              <div class="cell-trunc panel-sub" style="max-width:260px;" title="${esc(r.title)}">${esc(r.title)}</div>
+                            </td>
+                            <td class="num"><strong>${fmtUSD(r.mtd_sales, 0)}</strong><div class="panel-sub">${fmtInt(r.mtd_units)} 件</div></td>
+                            <td class="num"><span class="tag ${r.profit_margin_pct < 0 ? "bad" : r.profit_margin_pct >= 12 ? "ok" : ""}">${fmtPct(r.profit_margin_pct, 1)}</span><div class="panel-sub">${esc(r.margin_basis)}</div></td>
+                            <td class="num" style="color:${r.profit_usd < 0 ? "var(--critical)" : "var(--positive)"};"><strong>${fmtUSD(r.profit_usd, 0)}</strong></td>
+                            <td class="num">${r.ad_spend > 0 ? `${fmtUSD(r.ad_spend, 0)}<div class="panel-sub">ROAS ${r.roas !== null ? fmtX(r.roas) : "—"}</div>` : "—"}</td>
+                            <td class="num">${r.cvr_pct !== null ? fmtPct(r.cvr_pct, 2) : "—"}</td>
+                            <td class="num">${r.available !== null ? fmtInt(r.available) : "—"}</td>
+                            <td class="num">${dosHtml}</td>
+                            <td style="min-width:165px;">
+                              ${
+                                m === "growth_top20" || m === "decline_top20"
+                                  ? `<span class="delta ${r.wow_delta_usd >= 0 ? "up" : "down"}">${fmtSignedUSD(r.wow_delta_usd, 0)} (${r.wow_pct >= 0 ? "+" : ""}${r.wow_pct}%)</span>
+                                     <div class="panel-sub">近7日 ${fmtUSD(r.wcur_sales, 0)} vs 前7日 ${fmtUSD(r.wpre_sales, 0)}</div>`
+                                  : `<span class="tag ${pb.badge_cls}">${esc(pb.label)}</span>
+                                     <div class="panel-sub" style="margin-top:2px;">广:${esc((pb.ads_action || "").split("（")[0])} · 运:${esc((pb.ops_action || "").split("（")[0])}</div>`
+                              }
+                            </td>
+                          </tr>`;
+                        })
+                        .join("")
+                    : `<tr><td colspan="9" class="empty-state">当前榜单或搜索条件下暂无匹配商品</td></tr>`
+                }
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- 12月品类 P&L -->
+      <div class="panel">
+        <div class="panel-header"><h2 class="panel-title">12 月品类 P&amp;L 盈利结构（MSKU 成本表 Shopify 渠道 · 截至 12-29）</h2></div>
+        <div class="panel-body">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>品牌</th><th>品类</th><th class="num">账面净销</th><th class="num">净利润</th><th class="num">净利率</th><th class="num">件数</th></tr></thead>
+              <tbody>
+                ${catPnl
+                  .map(
+                    (c) => `<tr>
+                      <td><span class="brand-pill ${c.brand === "DELLA" ? "della" : "belleze"}">${c.brand}</span></td>
+                      <td><strong>${esc(c.category)}</strong></td>
+                      <td class="num">${fmtUSD(c.net_sales, 0)}</td>
+                      <td class="num" style="color:${c.profit < 0 ? "var(--critical)" : "var(--positive)"};"><strong>${fmtUSD(c.profit, 0)}</strong></td>
+                      <td class="num"><span class="tag ${c.profit < 0 ? "bad" : c.profit_rate_pct >= 10 ? "ok" : ""}">${fmtPct(c.profit_rate_pct, 1)}</span></td>
+                      <td class="num">${fmtInt(c.qty)}</td>
+                    </tr>`
+                  )
                   .join("")}
               </tbody>
             </table>
@@ -1378,605 +1929,158 @@
       </div>
     `;
 
-    $("chkOnlyBadCamp")?.addEventListener("change", (e) => {
-      state.campOnlyBad = e.target.checked;
-      renderAdsTab();
+    $("prodRankBar")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-rm]");
+      if (btn) { state.prodRankMode = btn.dataset.rm; renderProductsTab(); }
     });
-
-    const pal = palette();
-    const pieData = [
-      { name: "Google Ads", value: Number(mtd.google_spend.toFixed(0)) },
-      { name: "Meta Ads (双户)", value: Number(mtd.meta_spend.toFixed(0)) },
-      { name: "Bing Ads", value: Number(mtd.bing_spend.toFixed(0)) },
-    ];
-    if (mtd.pinterest_spend > 0) pieData.push({ name: "Pinterest Ads", value: Number(mtd.pinterest_spend.toFixed(0)) });
-
-    mountChart("chartAdsMix", {
-      tooltip: { trigger: "item", formatter: "{b}: ${c} ({d}%)" },
-      legend: { bottom: 0, textStyle: { color: pal.text } },
-      series: [{
-        type: "pie",
-        radius: ["45%", "72%"],
-        center: ["50%", "44%"],
-        label: { color: pal.text, formatter: "{b}\n{d}%" },
-        data: pieData,
-        color: [pal.cobalt, pal.violet, pal.teal, pal.amber],
-      }],
-    });
-  }
-
-  // ---------- TAB 3: 漏斗与结账健康 ----------
-  function renderFunnelTab() {
-    const v = getActiveView();
-    const D = state.raw.brands.DELLA;
-    const B = state.raw.brands.BELLEZE;
-    const decDays = v.daily.filter((r) => r.day >= "2026-12-01");
-    const chkDaily = D.checkout_health.daily || [];
-
-    const ga4Rows = v.isCombined
-      ? [...D.ga4_channels_7d.map((r) => ({ ...r, brand: "DELLA" })), ...B.ga4_channels_7d.map((r) => ({ ...r, brand: "BELLEZE" }))]
-          .sort((a, b) => b.sessions - a.sessions)
-      : v.ga4_channels_7d;
-
-    const pdpRows = v.isCombined
-      ? [...D.ga4_pdp_atc_7d.map((r) => ({ ...r, brand: "DELLA" })), ...B.ga4_pdp_atc_7d.map((r) => ({ ...r, brand: "BELLEZE" }))]
-          .sort((a, b) => b.atc_events - a.atc_events)
-      : v.ga4_pdp_atc_7d;
-
-    $("tab-funnel").innerHTML = `
-      <div class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">12 月每日流量、加购率与转化率走势 — ${esc(v.label)}</h2>
-            <div class="panel-sub">联动追踪 GA4 会话数、加购会话率 (%) 与网站转化率 (%)</div>
-          </div>
-        </div>
-        <div class="panel-body"><div id="chartFunnelDaily" class="chart-box"></div></div>
-      </div>
-
-      ${
-        state.brand !== "BELLEZE"
-          ? `<div class="panel">
-              <div class="panel-header">
-                <div>
-                  <h2 class="panel-title">DELLA Shopify 支付失败率与弃单健康监控（近 14 闭日）</h2>
-                  <div class="panel-sub">12-27（失败率 33.3%，8/32 失败）与 12-28（失败率 14.3%，7/32 失败）为重点 P0 排查日</div>
-                </div>
-              </div>
-              <div class="panel-body">
-                <div class="table-wrap">
-                  <table class="data-table">
-                    <thead>
-                      <tr><th>日期</th><th class="num">订单</th><th class="num">结账会话→完成</th><th class="num">Shopify结账完成率</th><th class="num">线上支付失败率</th><th class="num">支付失败/尝试</th><th class="num">未恢复弃单金额</th></tr>
-                    </thead>
-                    <tbody>
-                      ${chkDaily
-                        .slice()
-                        .reverse()
-                        .map((r) => {
-                          const bad = r.online_pay_fail_pct >= 12 || r.order_pay_failures >= 4;
-                          return `<tr class="${bad ? "row-highlight" : ""}">
-                            <td class="mono"><strong>${r.day}</strong></td>
-                            <td class="num">${r.orders}</td>
-                            <td class="num">${r.checkout_sessions} → ${r.completed_sessions}</td>
-                            <td class="num">${fmtPct(r.checkout_completion_pct, 1)}</td>
-                            <td class="num"><span class="tag ${bad ? "bad" : r.online_pay_fail_pct > 5 ? "warn" : "ok"}">${fmtPct(r.online_pay_fail_pct, 1)}</span></td>
-                            <td class="num">${r.order_pay_failures} / ${r.order_pay_attempts}</td>
-                            <td class="num">${fmtUSD(r.abandoned_value, 0)} (${r.abandoned_count}单)</td>
-                          </tr>`;
-                        })
-                        .join("")}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </div>`
-          : ""
+    $("weeklyStratCards")?.addEventListener("click", (e) => {
+      const card = e.target.closest("[data-ws]");
+      if (card) {
+        state.prodStrategyFilter = state.prodStrategyFilter === card.dataset.ws ? "ALL" : card.dataset.ws;
+        renderProductsTab();
       }
-
-      <div class="grid-2">
-        <div class="panel">
-          <div class="panel-header"><div><h2 class="panel-title">近 7 日 GA4 渠道流量与互动质量</h2></div></div>
-          <div class="panel-body">
-            <div class="table-wrap" style="max-height:320px;overflow-y:auto;">
-              <table class="data-table">
-                <thead><tr>${v.isCombined ? "<th>品牌</th>" : ""}<th>渠道</th><th class="num">会话</th><th class="num">互动率</th><th class="num">加购</th><th class="num">购买</th></tr></thead>
-                <tbody>
-                  ${ga4Rows
-                    .slice(0, 18)
-                    .map(
-                      (r) => `<tr>
-                        ${v.isCombined ? `<td><span class="brand-pill ${r.brand === "DELLA" ? "della" : "belleze"}">${r.brand}</span></td>` : ""}
-                        <td><strong>${esc(r.channel)}</strong></td>
-                        <td class="num">${fmtInt(r.sessions)}</td>
-                        <td class="num">${fmtPct(r.engagement_rate_pct, 1)}</td>
-                        <td class="num">${fmtInt(r.atc)}</td>
-                        <td class="num">${fmtInt(r.purchases)}</td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-header"><div><h2 class="panel-title">近 7 日商品页 (/products/) 加购热度 Top 20</h2></div></div>
-          <div class="panel-body">
-            <div class="table-wrap" style="max-height:320px;overflow-y:auto;">
-              <table class="data-table">
-                <thead><tr>${v.isCombined ? "<th>品牌</th>" : ""}<th>商品页路径</th><th class="num">加购事件</th></tr></thead>
-                <tbody>
-                  ${pdpRows
-                    .slice(0, 20)
-                    .map(
-                      (r) => `<tr>
-                        ${v.isCombined ? `<td><span class="brand-pill ${r.brand === "DELLA" ? "della" : "belleze"}">${r.brand}</span></td>` : ""}
-                        <td class="cell-trunc mono" title="${esc(r.page_path)}">${esc(r.page_path)}</td>
-                        <td class="num"><strong>${fmtInt(r.atc_events)}</strong></td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    const pal = palette();
-    mountChart("chartFunnelDaily", {
-      tooltip: { trigger: "axis" },
-      legend: { data: ["GA4 会话", "加购率 (%)", "网站转化率 (%)"], textStyle: { color: pal.text }, bottom: 0 },
-      grid: { left: 54, right: 54, top: 20, bottom: 44 },
-      xAxis: { type: "category", data: decDays.map((r) => r.day.slice(5)), axisLabel: { color: pal.text } },
-      yAxis: [
-        { type: "value", name: "会话", axisLabel: { color: pal.text }, splitLine: { lineStyle: { color: pal.grid } } },
-        { type: "value", name: "%", axisLabel: { color: pal.text, formatter: "{value}%" }, splitLine: { show: false } },
-      ],
-      series: [
-        { name: "GA4 会话", type: "bar", data: decDays.map((r) => r.sessions), itemStyle: { color: pal.cobalt, opacity: 0.35, borderRadius: [3, 3, 0, 0] } },
-        { name: "加购率 (%)", type: "line", yAxisIndex: 1, smooth: true, data: decDays.map((r) => Number(r.atc_rate_pct.toFixed(2))), itemStyle: { color: pal.amber }, lineStyle: { width: 2.5 } },
-        { name: "网站转化率 (%)", type: "line", yAxisIndex: 1, smooth: true, data: decDays.map((r) => Number(r.cvr_pct.toFixed(2))), itemStyle: { color: pal.green }, lineStyle: { width: 2.5 } },
-      ],
+    });
+    $("prodSearchInp")?.addEventListener("input", (e) => {
+      state.prodSearch = e.target.value;
+      renderProductsTab();
+      const inp = $("prodSearchInp");
+      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+    });
+    $("btnExportProdCsv")?.addEventListener("click", () => {
+      const hdr = ["品牌", "SKU", "商品名称", "12月销售额", "利润率%", "贡献利润", "广告费", "转化率%", "库存", "可售天数", "近7日环比USD", "商品策略"];
+      const csv = [hdr.join(",")];
+      displayRows.forEach((r) => {
+        const pb = pbMap[r.strategy_code] || {};
+        csv.push([r.brand, r.sku, `"${String(r.title).replace(/"/g, '""')}"`, r.mtd_sales, r.profit_margin_pct, r.profit_usd, r.ad_spend, r.cvr_pct ?? "", r.available ?? "", r.dos_days ?? "", r.wow_delta_usd, pb.label || ""].join(","));
+      });
+      const blob = new Blob(["\uFEFF" + csv.join("\n")], { type: "text/csv;charset=utf-8" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = `Product_Ranking_${m}_${state.brand}_2026-12-29.csv`;
+      a.click();
+      showToast(`已导出 ${displayRows.length} 条商品榜单 CSV`);
     });
   }
 
-  // ---------- TAB 4: SEO 自然搜索 ----------
-  function renderSeoTab() {
-    const v = getActiveView();
-    const D = state.raw.brands.DELLA;
-    const B = state.raw.brands.BELLEZE;
-    const decGsc = v.daily.filter((r) => r.day >= "2026-12-01" && r.gsc_clicks !== null);
+  // ---------- SCREEN 6: 增长质量与品牌健康度分析 (11 Metrics + 30d / 90d / YoY) ----------
+  function renderGrowthTab() {
+    if (state.brand === "DELLA" || state.brand === "BELLEZE") state.growthBrand = state.brand;
+    const b = state.growthBrand;
+    const bh = state.raw.brand_health_v4[b];
+    const trend = bh.trend_13m || [];
 
-    const drops = v.isCombined
-      ? [...D.seo.rank_drops.map((r) => ({ ...r, brand: "DELLA" })), ...B.seo.rank_drops.map((r) => ({ ...r, brand: "BELLEZE" }))]
-          .sort((a, b) => Number(b.off_page_1) - Number(a.off_page_1) || b.impressions - a.impressions)
-      : v.seo.rank_drops;
-
-    const pages = v.isCombined
-      ? [...D.seo.low_ctr_pages.map((r) => ({ ...r, brand: "DELLA" })), ...B.seo.low_ctr_pages.map((r) => ({ ...r, brand: "BELLEZE" }))]
-          .sort((a, b) => b.impressions - a.impressions)
-      : v.seo.low_ctr_pages;
-
-    $("tab-seo").innerHTML = `
+    $("tab-growth").innerHTML = `
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">12 月 Google Search Console 每日自然点击与曝光趋势</h2>
-            <div class="panel-sub">GSC 终版闭日水位 2026-12-27（12-28 为暂定值）</div>
+            <h2 class="panel-title"><span class="sec-num">06</span> 品牌健康度与增长质量分析 — ${b}（11 大核心指标）</h2>
+            <div class="panel-sub">剥离短期广告冲量，从新客/CAC、自然搜索、品牌心智、私域 Email 与 AI Referral 评估品牌长期内生增长能力</div>
           </div>
-        </div>
-        <div class="panel-body"><div id="chartSeoDaily" class="chart-box-sm"></div></div>
-      </div>
-
-      <div class="grid-2">
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">核心非品牌关键词排名下滑 / 掉出首页预警（${drops.length} 词）</h2>
-              <div class="panel-sub">DELLA：近7日 vs 前7日（美国）；BELLEZE：12月 vs 11月</div>
-            </div>
-          </div>
-          <div class="panel-body">
-            <div class="table-wrap" style="max-height:380px;overflow-y:auto;">
-              <table class="data-table">
-                <thead><tr>${v.isCombined ? "<th>品牌</th>" : ""}<th>非品牌关键词</th><th class="num">上期→本期均位</th><th class="num">曝光</th><th class="num">点击</th><th>状态</th></tr></thead>
-                <tbody>
-                  ${drops
-                    .slice(0, 25)
-                    .map(
-                      (r) => `<tr>
-                        ${v.isCombined ? `<td><span class="brand-pill ${r.brand === "DELLA" ? "della" : "belleze"}">${r.brand}</span></td>` : ""}
-                        <td><strong>${esc(r.query)}</strong></td>
-                        <td class="num mono">${r.prev_pos.toFixed(1)} → <strong>${r.cur_pos.toFixed(1)}</strong></td>
-                        <td class="num">${fmtInt(r.impressions)}</td>
-                        <td class="num">${fmtInt(r.clicks)}</td>
-                        <td>${r.off_page_1 ? `<span class="tag bad">掉出首页</span>` : `<span class="tag warn">↓${r.pos_delta.toFixed(1)}位</span>`}</td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">高曝光低点击（≥3k曝光 &amp; CTR&lt;1%）自然搜索页面</h2>
-              <div class="panel-sub">优先优化排名 Top 15 但 CTR 偏低的集合页/导购页 Title 与 Description</div>
-            </div>
-          </div>
-          <div class="panel-body">
-            <div class="table-wrap" style="max-height:380px;overflow-y:auto;">
-              <table class="data-table">
-                <thead><tr>${v.isCombined ? "<th>品牌</th>" : ""}<th>页面路径</th><th class="num">12月曝光</th><th class="num">点击</th><th class="num">CTR</th><th class="num">均位</th></tr></thead>
-                <tbody>
-                  ${pages
-                    .slice(0, 25)
-                    .map(
-                      (p) => `<tr>
-                        ${v.isCombined ? `<td><span class="brand-pill ${p.brand === "DELLA" ? "della" : "belleze"}">${p.brand}</span></td>` : ""}
-                        <td class="cell-trunc mono" title="${esc(p.page_url)}">${esc(p.path)}</td>
-                        <td class="num"><strong>${fmtInt(p.impressions)}</strong></td>
-                        <td class="num">${fmtInt(p.clicks)}</td>
-                        <td class="num"><span class="tag warn">${fmtPct(p.ctr_pct, 2)}</span></td>
-                        <td class="num">${p.position.toFixed(1)}</td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      </div>
-    `;
-
-    const pal = palette();
-    mountChart("chartSeoDaily", {
-      tooltip: { trigger: "axis" },
-      legend: { data: ["GSC 自然点击", "GSC 自然曝光"], textStyle: { color: pal.text }, bottom: 0 },
-      grid: { left: 54, right: 64, top: 20, bottom: 40 },
-      xAxis: { type: "category", data: decGsc.map((r) => r.day.slice(5)), axisLabel: { color: pal.text } },
-      yAxis: [
-        { type: "value", name: "点击", axisLabel: { color: pal.text }, splitLine: { lineStyle: { color: pal.grid } } },
-        { type: "value", name: "曝光", axisLabel: { color: pal.text, formatter: (val) => (val >= 1000 ? (val / 1000).toFixed(0) + "k" : val) }, splitLine: { show: false } },
-      ],
-      series: [
-        { name: "GSC 自然点击", type: "line", smooth: true, data: decGsc.map((r) => r.gsc_clicks), itemStyle: { color: pal.green }, lineStyle: { width: 2.5 } },
-        { name: "GSC 自然曝光", type: "bar", yAxisIndex: 1, data: decGsc.map((r) => r.gsc_impressions), itemStyle: { color: pal.cobalt, opacity: 0.28 } },
-      ],
-    });
-  }
-
-  // ---------- TAB 2: 商品经营矩阵 (全员共用 · 周例会核心) ----------
-  function renderProductsTab() {
-    const v = getActiveView();
-    const D = state.raw.brands.DELLA;
-    const B = state.raw.brands.BELLEZE;
-    const pm = state.raw.product_matrix || { playbook: [], items: [] };
-    const playbook = pm.playbook || [];
-    const pbMap = {};
-    playbook.forEach((p) => { pbMap[p.code] = p; });
-
-    const brandItems = (pm.items || []).filter((it) => state.brand === "ALL" || it.brand === state.brand);
-    const countsByStrat = {};
-    brandItems.forEach((it) => { countsByStrat[it.strategy_code] = (countsByStrat[it.strategy_code] || 0) + 1; });
-
-    const q = (state.prodSearch || "").trim().toLowerCase();
-    let filtered = brandItems.filter((it) => {
-      if (state.prodStrategyFilter !== "ALL" && it.strategy_code !== state.prodStrategyFilter) return false;
-      if (q && !it.sku.toLowerCase().includes(q) && !it.title.toLowerCase().includes(q) && !(it.category || "").toLowerCase().includes(q)) return false;
-      return true;
-    });
-
-    const sortKey = state.prodSort || "mtd_sales";
-    filtered = filtered.slice().sort((a, b) => {
-      const av = a[sortKey];
-      const bv = b[sortKey];
-      if (sortKey === "dos_days") {
-        return (av ?? 99999) - (bv ?? 99999);
-      }
-      return (bv ?? -999999) - (av ?? -999999);
-    });
-
-    const activePb = state.prodStrategyFilter !== "ALL" ? pbMap[state.prodStrategyFilter] : null;
-    const catRows = v.isCombined
-      ? [...D.profit.categories.map((r) => ({ ...r, brand: "DELLA" })), ...B.profit.categories.map((r) => ({ ...r, brand: "BELLEZE" }))]
-          .sort((a, b) => b.net_sales - a.net_sales)
-      : v.profit.categories;
-
-    const top5Strategies = playbook.filter((p) => p.code !== "core_steady");
-
-    $("tab-products").innerHTML = `
-      <!-- Cross-Functional Strategy Playbook Matrix -->
-      <div class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">全员共用商品经营矩阵与跨岗位协同策略（周例会核心 · ${esc(v.label)}）</h2>
-            <div class="panel-sub">同一张商品经营表自动分层为五大策略类型；点击任意卡片筛选对应 SKU 并生成「广告 / 运营 / SEO」本周协同执行动作</div>
-          </div>
-          <div style="display:flex;gap:8px;align-items:center;">
-            ${state.prodStrategyFilter !== "ALL" ? `<button class="btn btn-sm" id="btnClearStratFilter">显示全部 (${brandItems.length})</button>` : ""}
-            <button class="btn btn-sm" id="btnExportProductCsv">导出商品经营表 (CSV)</button>
+          <div class="mini-seg" id="growthBrandSeg">
+            <button class="mini-seg-btn ${b === "DELLA" ? "active" : ""}" data-gb="DELLA">DELLA 健康度</button>
+            <button class="mini-seg-btn ${b === "BELLEZE" ? "active" : ""}" data-gb="BELLEZE">BELLEZE 健康度</button>
           </div>
         </div>
         <div class="panel-body">
-          <div class="strategy-cards" id="strategyCardGroup">
-            ${top5Strategies
-              .map((pb) => {
-                const cnt = countsByStrat[pb.code] || 0;
-                const active = state.prodStrategyFilter === pb.code;
-                return `<div class="strat-card ${active ? "active" : ""}" data-strat="${pb.code}">
-                  <div class="strat-head">
-                    <span class="tag ${pb.badge_cls}">${esc(pb.label)}</span>
-                    <span class="strat-count">${cnt}</span>
-                  </div>
-                  <div class="strat-actions">
-                    <div><strong>广告：</strong>${esc(pb.ads_action.split("（")[0])}</div>
-                    <div><strong>运营：</strong>${esc(pb.ops_action.split("（")[0])}</div>
-                    <div><strong>SEO：</strong>${esc(pb.seo_action.split("（")[0])}</div>
-                  </div>
-                </div>`;
-              })
-              .join("")}
-          </div>
-
-          ${
-            activePb
-              ? `<div class="playbook-banner">
-                  <div><strong>🎯 广告协同动作</strong><div style="margin-top:3px;">${esc(activePb.ads_action)}</div></div>
-                  <div><strong>🛒 运营协同动作</strong><div style="margin-top:3px;">${esc(activePb.ops_action)}</div></div>
-                  <div><strong>🔍 SEO 协同动作</strong><div style="margin-top:3px;">${esc(activePb.seo_action)}</div></div>
-                </div>`
-              : ""
-          }
-
-          <div class="toolbar-row">
-            <div class="pill-group" id="prodStratPills">
-              <button class="filter-pill ${state.prodStrategyFilter === "ALL" ? "active" : ""}" data-strat="ALL">全部商品 (${brandItems.length})</button>
-              ${playbook
-                .map(
-                  (pb) =>
-                    `<button class="filter-pill ${state.prodStrategyFilter === pb.code ? "active" : ""}" data-strat="${pb.code}">${esc(pb.short)} (${countsByStrat[pb.code] || 0})</button>`
-                )
-                .join("")}
-            </div>
-            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
-              <input id="prodSearchInput" class="input" style="width:220px;padding:6px 10px;" placeholder="搜索 SKU / 商品名 / 品类..." value="${esc(state.prodSearch || "")}" />
-              <select id="prodSortSelect" class="input" style="width:165px;padding:6px 10px;">
-                <option value="mtd_sales" ${sortKey === "mtd_sales" ? "selected" : ""}>按 12月销售额 降序</option>
-                <option value="profit_margin_pct" ${sortKey === "profit_margin_pct" ? "selected" : ""}>按 贡献利润率 降序</option>
-                <option value="ad_spend" ${sortKey === "ad_spend" ? "selected" : ""}>按 广告花费 降序</option>
-                <option value="roas" ${sortKey === "roas" ? "selected" : ""}>按 ROAS 降序</option>
-                <option value="seo_clicks" ${sortKey === "seo_clicks" ? "selected" : ""}>按 SEO 流量降序</option>
-                <option value="cvr_pct" ${sortKey === "cvr_pct" ? "selected" : ""}>按 转化率 降序</option>
-                <option value="dos_days" ${sortKey === "dos_days" ? "selected" : ""}>按 库存天数 升序(防断货)</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="table-wrap" style="max-height:520px;overflow-y:auto;">
+          <div class="table-wrap">
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>商品（SKU / 名称）</th>
-                  <th class="num">销售额 (MTD)</th>
-                  <th class="num">贡献利润率</th>
-                  <th class="num">广告花费</th>
-                  <th class="num">ROAS</th>
-                  <th class="num">SEO 流量</th>
-                  <th class="num">转化率</th>
-                  <th class="num">库存天数 (DOS)</th>
-                  <th>商品策略 &amp; 跨岗协同</th>
+                  <th>品牌健康度指标</th>
+                  <th>管理关注问题</th>
+                  <th class="num">近 30 天 (12月 MTD)</th>
+                  <th class="num">近 90 天 (Q4 累计)</th>
+                  <th class="num">去年同期 (2025-12)</th>
+                  <th class="num">同比变化</th>
+                  <th>口径与说明</th>
                 </tr>
               </thead>
               <tbody>
-                ${
-                  filtered.length
-                    ? filtered
-                        .map((r) => {
-                          const pb = pbMap[r.strategy_code] || { label: "核心主力", badge_cls: "neutral", ads_action: "", ops_action: "", seo_action: "" };
-                          const dosLabel =
-                            r.dos_days === null || r.dos_days === undefined
-                              ? "—"
-                              : r.dos_days === 0
-                              ? `<span class="tag bad">0天 (缺货)</span>`
-                              : r.dos_days <= 45
-                              ? `<span class="tag bad">${r.dos_days}天 (${fmtInt(r.available)}件)</span>`
-                              : r.dos_days >= 365
-                              ? `<span class="tag warn">&gt;365天 (${fmtInt(r.available)}件)</span>`
-                              : `${r.dos_days}天 <span class="panel-sub">(${fmtInt(r.available)}件)</span>`;
-                          const mCls = r.profit_margin_pct < 0 ? "bad" : r.profit_margin_pct >= 12 ? "ok" : r.profit_margin_pct < 6 ? "warn" : "";
-                          return `<tr>
-                            <td style="min-width:240px;">
-                              <div style="display:flex;align-items:center;gap:6px;">
-                                ${v.isCombined ? `<span class="brand-pill ${r.brand === "DELLA" ? "della" : "belleze"}">${r.brand}</span>` : ""}
-                                <span class="mono"><strong>${esc(r.sku)}</strong></span>
-                              </div>
-                              <div class="cell-trunc panel-sub" style="max-width:270px;" title="${esc(r.title)}">${esc(r.title)}</div>
-                            </td>
-                            <td class="num">
-                              <strong>${fmtUSD(r.mtd_sales, 0)}</strong>
-                              <div class="panel-sub">${fmtInt(r.mtd_units)} 件</div>
-                            </td>
-                            <td class="num">
-                              <span class="tag ${mCls}">${r.profit_margin_pct !== null ? fmtPct(r.profit_margin_pct, 1) : "—"}</span>
-                              <div class="panel-sub">${esc(r.margin_basis)}</div>
-                            </td>
-                            <td class="num">
-                              ${r.ad_spend > 0 ? fmtUSD(r.ad_spend, 0) : "—"}
-                              ${r.ad_spend > 0 ? `<div class="panel-sub">${r.ad_days}日 · ${fmtInt(r.ad_clicks)}击</div>` : ""}
-                            </td>
-                            <td class="num">${r.roas !== null ? `<span class="tag ${r.roas >= 3.7 ? "ok" : r.roas < 2.2 ? "bad" : "warn"}">${fmtX(r.roas)}</span>` : "—"}</td>
-                            <td class="num">
-                              ${r.seo_clicks > 0 ? `<strong>${fmtInt(r.seo_clicks)}</strong> 击` : "0 击"}
-                              ${r.seo_impressions > 0 ? `<div class="panel-sub">${fmtInt(r.seo_impressions)} 曝</div>` : ""}
-                            </td>
-                            <td class="num">
-                              ${r.cvr_pct !== null ? `<strong>${fmtPct(r.cvr_pct, 2)}</strong>` : "—"}
-                              <div class="panel-sub">${esc(r.cvr_basis)}</div>
-                            </td>
-                            <td class="num">${dosLabel}</td>
-                            <td style="min-width:190px;">
-                              <span class="tag ${pb.badge_cls}">${esc(pb.label)}</span>
-                              <div class="panel-sub" style="margin-top:3px;">广:${esc((pb.ads_action || "").split("（")[0])} · 运:${esc((pb.ops_action || "").split("（")[0])}</div>
-                            </td>
-                          </tr>`;
-                        })
-                        .join("")
-                    : `<tr><td colspan="9" class="empty-state">当前筛选条件下暂无匹配商品</td></tr>`
-                }
+                ${bh.metrics_11
+                  .map(
+                    (m) => `<tr>
+                      <td><strong>${esc(m.name)}</strong></td>
+                      <td class="panel-sub">${esc(m.question)}</td>
+                      <td class="num"><strong>${esc(m.v30)}</strong></td>
+                      <td class="num">${esc(m.v90)}</td>
+                      <td class="num">${esc(m.vyoy)}</td>
+                      <td class="num">${deltaBadge(m.yoy_pct, { type: m.delta_unit || "pct", invertGood: Boolean(m.invert_good), digits: 1 })}</td>
+                      <td class="panel-sub">${esc(m.note)}</td>
+                    </tr>`
+                  )
+                  .join("")}
               </tbody>
             </table>
           </div>
           <div class="disclaimer-note">
-            📌 <strong>口径说明</strong>：销售额与件数为 2026-12-01~12-28 Shopify 原生净销；贡献利润率优先取 12 月 MSKU 成本表 SKU 实测（无单 SKU 账行时取同月 Shopify 品类实测）；Google Shopping 花费 DELLA 为近 14 日、BELLEZE 为近 28 日；库存天数 (DOS) = Sage 实时全仓 Qty_Available ÷ 本月 Shopify 日均销量（因 Sage 库存与 Amazon/Wayfair 共享，高销主力不会误判为清仓滞销品）。
+            🧭 <strong>低频耐用品复购与跨品类标准说明</strong>：DELLA（Mini Split 空调）12 月老客复购率达 <strong>29.9%</strong>，核心驱动来自铜管/支架/遥控器配件复购与多房间二期加装；BELLEZE（大型家具）复购率 <strong>8.4%</strong>，建议重点追踪餐边柜→电视柜→书架的<strong>跨品类配套复购</strong>与 Email 会员复购率。
           </div>
         </div>
       </div>
 
-      <!-- Category P&L + H2 Monthly Trend -->
       <div class="grid-2">
         <div class="panel">
           <div class="panel-header">
             <div>
-              <h2 class="panel-title">12 月品类 P&amp;L 盈利结构（MSKU 成本表 Shopify 渠道）</h2>
-              <div class="panel-sub">截至 2026-12-29 账面净额与广告后净利润，亏损品类标红警示</div>
+              <h2 class="panel-title">13 个月新客数、复购率与新客 CAC 长期走势（2025-12 ~ 2026-12）</h2>
+              <div class="panel-sub">监测获客成本是否逐季走高以及老客留存能力</div>
             </div>
           </div>
-          <div class="panel-body">
-            <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
-              <table class="data-table">
-                <thead><tr>${v.isCombined ? "<th>品牌</th>" : ""}<th>品类</th><th class="num">账面净销</th><th class="num">净利润</th><th class="num">净利率</th><th class="num">件数</th></tr></thead>
-                <tbody>
-                  ${catRows
-                    .map(
-                      (c) => `<tr>
-                        ${v.isCombined ? `<td><span class="brand-pill ${c.brand === "DELLA" ? "della" : "belleze"}">${c.brand}</span></td>` : ""}
-                        <td><strong>${esc(c.category)}</strong></td>
-                        <td class="num">${fmtUSD(c.net_sales, 0)}</td>
-                        <td class="num" style="color:${c.profit < 0 ? "var(--critical)" : "var(--positive)"};"><strong>${fmtUSD(c.profit, 0)}</strong></td>
-                        <td class="num"><span class="tag ${c.profit < 0 ? "bad" : c.profit_rate_pct >= 10 ? "ok" : ""}">${fmtPct(c.profit_rate_pct, 1)}</span></td>
-                        <td class="num">${fmtInt(c.qty)}</td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <div class="panel-body"><div id="chartGrowthCac" class="chart-box"></div></div>
         </div>
 
         <div class="panel">
           <div class="panel-header">
             <div>
-              <h2 class="panel-title">2026 下半年月度营收、广告花费与 MER 趋势（7–12 月）</h2>
-              <div class="panel-sub">12 月为截至 12-28 的 MTD 数据</div>
+              <h2 class="panel-title">13 个月非付费流量占比与 Email 私域销售贡献趋势</h2>
+              <div class="panel-sub">非付费流量 = (Direct + Organic) ÷ 总会话；越高说明品牌摆脱付费广告依赖越健康</div>
             </div>
           </div>
-          <div class="panel-body">
-            <div id="chartMonthlyH2" class="chart-box-sm" style="margin-bottom:12px;"></div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>月份</th><th class="num">净销售额</th><th class="num">订单</th><th class="num">总广告花费</th><th class="num">MER</th><th class="num">GSC 点击</th></tr></thead>
-                <tbody>
-                  ${v.monthly
-                    .slice()
-                    .reverse()
-                    .map(
-                      (m) => `<tr>
-                        <td class="mono"><strong>${m.month}</strong></td>
-                        <td class="num"><strong>${fmtUSD(m.net_sales, 0)}</strong></td>
-                        <td class="num">${fmtInt(m.orders)}</td>
-                        <td class="num">${fmtUSD(m.total_ad_spend, 0)}</td>
-                        <td class="num"><strong>${fmtX(m.mer)}</strong></td>
-                        <td class="num">${fmtInt(m.gsc_clicks)}</td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <div class="panel-body"><div id="chartGrowthOwned" class="chart-box"></div></div>
         </div>
       </div>
     `;
 
-    // Bind Product Matrix events
-    const setStrat = (code) => {
-      state.prodStrategyFilter = state.prodStrategyFilter === code && code !== "ALL" ? "ALL" : code;
-      renderProductsTab();
-    };
-    $("strategyCardGroup")?.addEventListener("click", (e) => {
-      const card = e.target.closest("[data-strat]");
-      if (card) setStrat(card.dataset.strat);
-    });
-    $("prodStratPills")?.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-strat]");
-      if (btn) {
-        state.prodStrategyFilter = btn.dataset.strat;
-        renderProductsTab();
-      }
-    });
-    $("btnClearStratFilter")?.addEventListener("click", () => {
-      state.prodStrategyFilter = "ALL";
-      renderProductsTab();
-    });
-    $("prodSearchInput")?.addEventListener("input", (e) => {
-      state.prodSearch = e.target.value;
-      renderProductsTab();
-      const inp = $("prodSearchInput");
-      if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
-    });
-    $("prodSortSelect")?.addEventListener("change", (e) => {
-      state.prodSort = e.target.value;
-      renderProductsTab();
-    });
-    $("btnExportProductCsv")?.addEventListener("click", () => {
-      const hdr = ["品牌", "SKU", "商品名称", "12月销售额USD", "12月件数", "贡献利润率%", "广告花费USD", "ROAS", "SEO点击", "转化率%", "可售库存", "库存天数DOS", "商品策略", "广告策略", "运营策略", "SEO策略"];
-      const csvRows = [hdr.join(",")];
-      filtered.forEach((r) => {
-        const pb = pbMap[r.strategy_code] || {};
-        const cells = [
-          r.brand, r.sku, `"${String(r.title).replace(/"/g, '""')}"`, r.mtd_sales, r.mtd_units,
-          r.profit_margin_pct ?? "", r.ad_spend, r.roas ?? "", r.seo_clicks, r.cvr_pct ?? "",
-          r.available ?? "", r.dos_days ?? "", pb.label || "", pb.ads_action || "", pb.ops_action || "", pb.seo_action || ""
-        ];
-        csvRows.push(cells.join(","));
-      });
-      const blob = new Blob(["\uFEFF" + csvRows.join("\n")], { type: "text/csv;charset=utf-8" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `Product_Ops_Matrix_${state.brand}_2026-12-28.csv`;
-      a.click();
-      showToast(`已导出 ${filtered.length} 款商品经营矩阵 CSV`);
+    $("growthBrandSeg")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-gb]");
+      if (btn) { state.growthBrand = btn.dataset.gb; renderGrowthTab(); }
     });
 
     const pal = palette();
-    mountChart("chartMonthlyH2", {
+    const months = trend.map((x) => x.month);
+    mountChart("chartGrowthCac", {
       tooltip: { trigger: "axis" },
-      legend: { data: ["净销售额 ($)", "广告花费 ($)", "综合 MER"], textStyle: { color: pal.text }, bottom: 0 },
-      grid: { left: 56, right: 48, top: 24, bottom: 40 },
-      xAxis: { type: "category", data: v.monthly.map((m) => m.month), axisLabel: { color: pal.text } },
+      legend: { data: ["新客数 (人)", "新客 CAC ($)", "复购率 (%)"], textStyle: { color: pal.text }, bottom: 0 },
+      grid: { left: 50, right: 50, top: 24, bottom: 38 },
+      xAxis: { type: "category", data: months, axisLabel: { color: pal.text } },
       yAxis: [
-        { type: "value", axisLabel: { color: pal.text, formatter: (val) => (val >= 1000 ? (val / 1000).toFixed(0) + "k" : val) }, splitLine: { lineStyle: { color: pal.grid } } },
-        { type: "value", axisLabel: { color: pal.text, formatter: "{value}x" }, splitLine: { show: false } },
+        { type: "value", name: "人数/CAC", axisLabel: { color: pal.text }, splitLine: { lineStyle: { color: pal.grid } } },
+        { type: "value", name: "复购%", axisLabel: { color: pal.text, formatter: "{value}%" }, splitLine: { show: false } },
       ],
       series: [
-        { name: "净销售额 ($)", type: "bar", data: v.monthly.map((m) => Number(m.net_sales.toFixed(0))), itemStyle: { color: pal.cobalt, borderRadius: [4, 4, 0, 0] } },
-        { name: "广告花费 ($)", type: "bar", data: v.monthly.map((m) => Number(m.total_ad_spend.toFixed(0))), itemStyle: { color: pal.amber, borderRadius: [4, 4, 0, 0] } },
-        { name: "综合 MER", type: "line", yAxisIndex: 1, smooth: true, data: v.monthly.map((m) => (m.mer !== null ? Number(m.mer.toFixed(2)) : null)), itemStyle: { color: pal.green }, lineStyle: { width: 2.5 } },
+        { name: "新客数 (人)", type: "bar", data: trend.map((x) => x.new_customers), itemStyle: { color: pal.cobalt, borderRadius: [3, 3, 0, 0] } },
+        { name: "新客 CAC ($)", type: "line", smooth: true, data: trend.map((x) => x.new_cac), itemStyle: { color: pal.red }, lineStyle: { width: 2.2 } },
+        { name: "复购率 (%)", type: "line", yAxisIndex: 1, smooth: true, data: trend.map((x) => x.repurchase_rate_pct), itemStyle: { color: pal.green }, lineStyle: { width: 2.2, type: "dashed" } },
+      ],
+    });
+
+    mountChart("chartGrowthOwned", {
+      tooltip: { trigger: "axis" },
+      legend: { data: ["Email 归因销售 ($)", "非付费流量占比 (%)"], textStyle: { color: pal.text }, bottom: 0 },
+      grid: { left: 56, right: 48, top: 24, bottom: 38 },
+      xAxis: { type: "category", data: months, axisLabel: { color: pal.text } },
+      yAxis: [
+        { type: "value", axisLabel: { color: pal.text, formatter: (v) => (v >= 1000 ? (v / 1000).toFixed(0) + "k" : v) }, splitLine: { lineStyle: { color: pal.grid } } },
+        { type: "value", axisLabel: { color: pal.text, formatter: "{value}%" }, splitLine: { show: false } },
+      ],
+      series: [
+        { name: "Email 归因销售 ($)", type: "bar", data: trend.map((x) => Math.round(x.email_sales || 0)), itemStyle: { color: pal.violet, borderRadius: [3, 3, 0, 0] } },
+        { name: "非付费流量占比 (%)", type: "line", yAxisIndex: 1, smooth: true, data: trend.map((x) => x.non_paid_traffic_pct), itemStyle: { color: pal.teal }, lineStyle: { width: 2.5 } },
       ],
     });
   }
 
-  // ---------- TAB 6: DELLA 用户选型行为看板 ----------
+  // ---------- TAB 7: DELLA 用户选型行为看板 (Preserved from v3) ----------
   function renderSelectionTab() {
     const ds = state.raw.della_selection;
     if (!ds) {
@@ -1985,16 +2089,9 @@
     }
     const s = ds.summary || {};
     const topicMap = { diy_install: "DIY 安装可行性", sizing: "BTU / 面积选型", line_set: "管线长度与配套", voltage: "115V/230V 电压" };
-    const topicStr = Object.entries(ds.presale_topic_totals || {})
-      .map(([k, val]) => `${topicMap[k] || k}(${val})`)
-      .join(" · ") || "DIY安装 / 选型 / Line Set";
+    const topicStr = Object.entries(ds.presale_topic_totals || {}).map(([k, val]) => `${topicMap[k] || k}(${val})`).join(" · ") || "DIY安装 / 选型 / Line Set";
 
     $("tab-selection").innerHTML = `
-      ${
-        state.brand === "BELLEZE"
-          ? `<div class="disclaimer-note" style="margin-top:0;margin-bottom:14px;">❄️ 当前页面为 <strong>DELLA HVAC 专属用户选型行为看板</strong>（聚焦 BTU 冷量、单/多联 Zone 选型、管线配件、安装视频与站内搜索摩擦）。</div>`
-          : ""
-      }
       <div class="kpi-grid-4">
         <div class="kpi-card">
           <div class="kpi-label"><span>12 月站内选型总搜索</span><span class="tag ${s.no_result_rate_pct >= 5 ? "warn" : "ok"}">搜空率 ${fmtPct(s.no_result_rate_pct, 2)}</span></div>
@@ -2018,217 +2115,53 @@
         </div>
       </div>
 
-      <!-- BTU & Zone Sales Structure Charts -->
       <div class="grid-2">
         <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">DELLA 用户 BTU 冷量段成交结构（12月 Top 80 SKU）</h2>
-              <div class="panel-sub">识别用户真实选购的冷量主力区间与单件客单价（指导首屏 BTU 计算器与选型推荐顺序）</div>
-            </div>
-          </div>
+          <div class="panel-header"><div><h2 class="panel-title">DELLA 用户 BTU 冷量段成交结构（12月 Top 80 SKU）</h2><div class="panel-sub">指导首屏 BTU 计算器与选型推荐顺序</div></div></div>
           <div class="panel-body">
             <div id="chartDellaBtu" class="chart-box-sm" style="margin-bottom:10px;"></div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>BTU 冷量段</th><th class="num">净销售额</th><th class="num">销量(件)</th><th class="num">均价</th></tr></thead>
-                <tbody>
-                  ${(ds.btu_distribution || [])
-                    .map(
-                      (b) => `<tr>
-                        <td><strong>${esc(b.bucket)}</strong></td>
-                        <td class="num"><strong>${fmtUSD(b.sales, 0)}</strong></td>
-                        <td class="num">${fmtInt(b.units)}</td>
-                        <td class="num">${fmtUSD(b.aov, 0)}</td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>BTU 冷量段</th><th class="num">净销售额</th><th class="num">销量(件)</th><th class="num">均价</th></tr></thead><tbody>${(ds.btu_distribution || []).map((b) => `<tr><td><strong>${esc(b.bucket)}</strong></td><td class="num"><strong>${fmtUSD(b.sales, 0)}</strong></td><td class="num">${fmtInt(b.units)}</td><td class="num">${fmtUSD(b.aov, 0)}</td></tr>`).join("")}</tbody></table></div>
           </div>
         </div>
-
         <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">单联 vs 多联 (Zone 架构) 选型成交结构</h2>
-              <div class="panel-sub">多联机贡献高客单与 16.1% 高净利率，单联机仅 1.8% 净利率——选型引导是利润核心杠杆</div>
-            </div>
-          </div>
+          <div class="panel-header"><div><h2 class="panel-title">单联 vs 多联 (Zone 架构) 选型成交结构</h2><div class="panel-sub">多联机贡献 16.1% 高净利率，单联机仅 1.8%——选型引导是利润核心杠杆</div></div></div>
           <div class="panel-body">
             <div id="chartDellaZone" class="chart-box-sm" style="margin-bottom:10px;"></div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead><tr><th>Zone 架构</th><th class="num">净销售额</th><th class="num">销量(件)</th><th class="num">均价</th></tr></thead>
-                <tbody>
-                  ${(ds.zone_distribution || [])
-                    .map(
-                      (z) => `<tr>
-                        <td><strong>${esc(z.zone)}</strong></td>
-                        <td class="num"><strong>${fmtUSD(z.sales, 0)}</strong></td>
-                        <td class="num">${fmtInt(z.units)}</td>
-                        <td class="num">${fmtUSD(z.aov, 0)}</td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
+            <div class="table-wrap"><table class="data-table"><thead><tr><th>Zone 架构</th><th class="num">净销售额</th><th class="num">销量(件)</th><th class="num">均价</th></tr></thead><tbody>${(ds.zone_distribution || []).map((z) => `<tr><td><strong>${esc(z.zone)}</strong></td><td class="num"><strong>${fmtUSD(z.sales, 0)}</strong></td><td class="num">${fmtInt(z.units)}</td><td class="num">${fmtUSD(z.aov, 0)}</td></tr>`).join("")}</tbody></table></div>
           </div>
         </div>
       </div>
 
-      <!-- Site Search Intent & No-Result Friction -->
       <div class="grid-2">
         <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">DELLA 站内热门选型搜索词 Top 25（意图聚类）</h2>
-              <div class="panel-sub">用户高频搜 custom systems / build your own / 6 zone / ceiling cassette / line set / remote</div>
-            </div>
-          </div>
-          <div class="panel-body">
-            <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
-              <table class="data-table">
-                <thead><tr><th>搜索词</th><th>选型意图分类</th><th class="num">12月搜索次数</th></tr></thead>
-                <tbody>
-                  ${(ds.top_searches || [])
-                    .slice(0, 25)
-                    .map(
-                      (r) => `<tr>
-                        <td class="mono"><strong>${esc(r.query)}</strong></td>
-                        <td><span class="tag">${esc(r.intent)}</span></td>
-                        <td class="num"><strong>${fmtInt(r.searches)}</strong></td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <div class="panel-header"><div><h2 class="panel-title">DELLA 站内热门选型搜索词 Top 25</h2><div class="panel-sub">高频搜 custom systems / line set / remote / ceiling cassette</div></div></div>
+          <div class="panel-body"><div class="table-wrap" style="max-height:340px;overflow-y:auto;"><table class="data-table"><thead><tr><th>搜索词</th><th>意图分类</th><th class="num">搜索次数</th></tr></thead><tbody>${(ds.top_searches || []).slice(0, 25).map((r) => `<tr><td class="mono"><strong>${esc(r.query)}</strong></td><td><span class="tag">${esc(r.intent)}</span></td><td class="num"><strong>${fmtInt(r.searches)}</strong></td></tr>`).join("")}</tbody></table></div></div>
         </div>
-
         <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">站内无结果搜索词（搜空挽回清单 · 共 139 次流失）</h2>
-              <div class="panel-sub">重点挽回：高毛利零配件码（46%净利率）与军警/教师/长者身份折扣（已有落地页但站内搜不到！）</div>
-            </div>
-          </div>
-          <div class="panel-body">
-            <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
-              <table class="data-table">
-                <thead><tr><th>搜空词</th><th>意图</th><th class="num">搜空次数</th><th>优先修复动作</th></tr></thead>
-                <tbody>
-                  ${(ds.no_result_searches || [])
-                    .slice(0, 20)
-                    .map(
-                      (r) => `<tr>
-                        <td class="mono"><strong>${esc(r.query)}</strong></td>
-                        <td><span class="tag warn">${esc(r.intent)}</span></td>
-                        <td class="num"><span class="tag bad">${fmtInt(r.searches)}</span></td>
-                        <td class="panel-sub">${esc(r.action)}</td>
-                      </tr>`
-                    )
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <div class="panel-header"><div><h2 class="panel-title">站内无结果搜索词（搜空挽回清单 · 139 次流失）</h2><div class="panel-sub">高毛利配件码（46%净利率）与军警/教师身份折扣词（已有落地页但搜不到）</div></div></div>
+          <div class="panel-body"><div class="table-wrap" style="max-height:340px;overflow-y:auto;"><table class="data-table"><thead><tr><th>搜空词</th><th>意图</th><th class="num">次数</th><th>优先修复动作</th></tr></thead><tbody>${(ds.no_result_searches || []).slice(0, 20).map((r) => `<tr><td class="mono"><strong>${esc(r.query)}</strong></td><td><span class="tag warn">${esc(r.intent)}</span></td><td class="num"><span class="tag bad">${fmtInt(r.searches)}</span></td><td class="panel-sub">${esc(r.action)}</td></tr>`).join("")}</tbody></table></div></div>
         </div>
       </div>
 
-      <!-- High-Traffic Sizing Landing Pages & Video Engagement -->
       <div class="grid-2">
         <div class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">高流量选型落地页转化与跳出诊断（12/1–12/28）</h2>
-              <div class="panel-sub">重点警惕：55K Five-Zone 吸顶机（3,036 会话仅 1 购买，CVR 0.03%）与泳池热泵集合页（2,841 会话 0 购买）</div>
-            </div>
-          </div>
-          <div class="panel-body">
-            <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
-              <table class="data-table">
-                <thead><tr><th>页面路径</th><th class="num">会话</th><th class="num">跳出率</th><th class="num">加购</th><th class="num">购买</th><th class="num">CVR</th></tr></thead>
-                <tbody>
-                  ${(ds.landing_pages || [])
-                    .slice(0, 18)
-                    .map((p) => {
-                      const low = p.sessions >= 1000 && p.cvr_pct < 0.2;
-                      return `<tr class="${low ? "row-highlight" : ""}">
-                        <td class="cell-trunc mono" style="max-width:250px;" title="${esc(p.path)}">${esc(p.path)}</td>
-                        <td class="num"><strong>${fmtInt(p.sessions)}</strong></td>
-                        <td class="num">${fmtPct(p.bounce_rate_pct, 1)}</td>
-                        <td class="num">${fmtInt(p.atc_events)}</td>
-                        <td class="num">${fmtInt(p.purchases)}</td>
-                        <td class="num"><span class="tag ${low ? "bad" : p.cvr_pct >= 0.8 ? "ok" : ""}">${fmtPct(p.cvr_pct, 2)}</span></td>
-                      </tr>`;
-                    })
-                    .join("")}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          <div class="panel-header"><div><h2 class="panel-title">高流量选型落地页转化与跳出诊断</h2><div class="panel-sub">55K Five-Zone 吸顶机（3,036 会话 1 单）与泳池热泵集合页（2,841 会话 0 单）</div></div></div>
+          <div class="panel-body"><div class="table-wrap" style="max-height:340px;overflow-y:auto;"><table class="data-table"><thead><tr><th>页面路径</th><th class="num">会话</th><th class="num">跳出率</th><th class="num">加购</th><th class="num">购买</th><th class="num">CVR</th></tr></thead><tbody>${(ds.landing_pages || []).slice(0, 18).map((p) => `<tr class="${p.sessions >= 1000 && p.cvr_pct < 0.2 ? "row-highlight" : ""}"><td class="cell-trunc mono" style="max-width:240px;" title="${esc(p.path)}">${esc(p.path)}</td><td class="num"><strong>${fmtInt(p.sessions)}</strong></td><td class="num">${fmtPct(p.bounce_rate_pct, 1)}</td><td class="num">${fmtInt(p.atc_events)}</td><td class="num">${fmtInt(p.purchases)}</td><td class="num"><span class="tag ${p.sessions >= 1000 && p.cvr_pct < 0.2 ? "bad" : p.cvr_pct >= 0.8 ? "ok" : ""}">${fmtPct(p.cvr_pct, 2)}</span></td></tr>`).join("")}</tbody></table></div></div>
         </div>
-
         <div class="panel">
           <div class="panel-header">
-            <div>
-              <h2 class="panel-title">产品与安装视频互动 &amp; 站外选型意图词</h2>
-              <div class="panel-sub">${
-                state.selSubTab === "gsc"
-                  ? "12 月 Google 自然搜索非品牌/选型意图词 Top 25（GSC 终版截至 12-27），指导 SEO 落地页与选型器关键词"
-                  : "验证用户是否通过视频消除安装焦虑（安装视频完播率仅 4.4%，建议剪辑 60 秒精简版置顶 PDP）"
-              }</div>
-            </div>
-            <div class="mini-seg" id="selSubTabToggle">
+            <div><h2 class="panel-title">产品与安装视频互动 &amp; 站外选型意图词</h2><div class="panel-sub">支持切换查看安装视频完播率或 Google 非品牌选型搜索词</div></div>
+            <div class="mini-seg" id="selSubToggle">
               <button class="mini-seg-btn ${state.selSubTab !== "gsc" ? "active" : ""}" data-sub="video">安装与产品视频 (${(ds.video_engagement || []).length})</button>
               <button class="mini-seg-btn ${state.selSubTab === "gsc" ? "active" : ""}" data-sub="gsc">站外选型词 (${(ds.gsc_sizing_queries || []).length})</button>
             </div>
           </div>
           <div class="panel-body">
-            <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+            <div class="table-wrap" style="max-height:340px;overflow-y:auto;">
               ${
                 state.selSubTab === "gsc"
-                  ? `<table class="data-table">
-                      <thead><tr><th>Google 搜索选型词</th><th>意图分类</th><th class="num">点击</th><th class="num">曝光</th><th class="num">CTR</th><th class="num">均位</th></tr></thead>
-                      <tbody>
-                        ${(ds.gsc_sizing_queries || [])
-                          .map(
-                            (g) => `<tr>
-                              <td class="mono"><strong>${esc(g.query)}</strong></td>
-                              <td><span class="tag">${esc(g.intent)}</span></td>
-                              <td class="num"><strong>${fmtInt(g.clicks)}</strong></td>
-                              <td class="num">${fmtInt(g.impressions)}</td>
-                              <td class="num">${fmtPct(g.ctr_pct, 2)}</td>
-                              <td class="num"><span class="tag ${g.position <= 5 ? "ok" : g.position > 10 ? "warn" : ""}">#${g.position}</span></td>
-                            </tr>`
-                          )
-                          .join("")}
-                      </tbody>
-                    </table>`
-                  : `<table class="data-table">
-                      <thead><tr><th>视频标题 / 所在页面</th><th>类型</th><th class="num">播放</th><th class="num">进度</th><th class="num">页面浏览</th></tr></thead>
-                      <tbody>
-                        ${(ds.video_engagement || [])
-                          .slice(0, 15)
-                          .map(
-                            (v) => `<tr>
-                              <td>
-                                <div class="cell-trunc" style="max-width:260px;" title="${esc(v.title)}"><strong>${esc(v.title)}</strong></div>
-                                <div class="cell-trunc mono panel-sub" style="max-width:260px;">${esc(v.path)}</div>
-                              </td>
-                              <td><span class="tag ${v.is_install ? "warn" : ""}">${v.is_install ? "安装教程" : "产品卖点"}</span></td>
-                              <td class="num"><strong>${fmtInt(v.starts)}</strong></td>
-                              <td class="num">${fmtInt(v.progress)}</td>
-                              <td class="num">${fmtInt(v.views)}</td>
-                            </tr>`
-                          )
-                          .join("")}
-                      </tbody>
-                    </table>`
+                  ? `<table class="data-table"><thead><tr><th>Google 搜索选型词</th><th>意图</th><th class="num">点击</th><th class="num">曝光</th><th class="num">均位</th></tr></thead><tbody>${(ds.gsc_sizing_queries || []).map((g) => `<tr><td class="mono"><strong>${esc(g.query)}</strong></td><td><span class="tag">${esc(g.intent)}</span></td><td class="num"><strong>${fmtInt(g.clicks)}</strong></td><td class="num">${fmtInt(g.impressions)}</td><td class="num">#${g.position}</td></tr>`).join("")}</tbody></table>`
+                  : `<table class="data-table"><thead><tr><th>视频标题 / 页面</th><th>类型</th><th class="num">播放</th><th class="num">进度</th><th class="num">浏览</th></tr></thead><tbody>${(ds.video_engagement || []).slice(0, 15).map((v) => `<tr><td><div class="cell-trunc" style="max-width:250px;"><strong>${esc(v.title)}</strong></div><div class="cell-trunc mono panel-sub" style="max-width:250px;">${esc(v.path)}</div></td><td><span class="tag ${v.is_install ? "warn" : ""}">${v.is_install ? "安装教程" : "产品卖点"}</span></td><td class="num"><strong>${fmtInt(v.starts)}</strong></td><td class="num">${fmtInt(v.progress)}</td><td class="num">${fmtInt(v.views)}</td></tr>`).join("")}</tbody></table>`
               }
             </div>
           </div>
@@ -2236,11 +2169,9 @@
       </div>
     `;
 
-    $("selSubTabToggle")?.addEventListener("click", (e) => {
+    $("selSubToggle")?.addEventListener("click", (e) => {
       const btn = e.target.closest("[data-sub]");
-      if (!btn || btn.dataset.sub === state.selSubTab) return;
-      state.selSubTab = btn.dataset.sub;
-      renderSelectionTab();
+      if (btn) { state.selSubTab = btn.dataset.sub; renderSelectionTab(); }
     });
 
     const pal = palette();
@@ -2252,36 +2183,21 @@
       yAxis: { type: "value", axisLabel: { color: pal.text, formatter: (val) => (val >= 1000 ? (val / 1000).toFixed(0) + "k" : val) }, splitLine: { lineStyle: { color: pal.grid } } },
       series: [{ name: "净销售额 ($)", type: "bar", data: btu.map((b) => Number(b.sales.toFixed(0))), itemStyle: { color: pal.cobalt, borderRadius: [4, 4, 0, 0] }, barMaxWidth: 32 }],
     });
-
     const zones = ds.zone_distribution || [];
     mountChart("chartDellaZone", {
       tooltip: { trigger: "item", formatter: "{b}: ${c} ({d}%)" },
       legend: { bottom: 0, textStyle: { color: pal.text, fontSize: 11 } },
-      series: [{
-        type: "pie",
-        radius: ["42%", "70%"],
-        center: ["50%", "42%"],
-        label: { color: pal.text, formatter: "{b}\n{d}%" },
-        data: zones.map((z) => ({ name: z.zone.split(" ")[0], value: Number(z.sales.toFixed(0)) })),
-        color: [pal.cobalt, pal.green, pal.violet, pal.amber, pal.teal, pal.red],
-      }],
+      series: [{ type: "pie", radius: ["42%", "70%"], center: ["50%", "42%"], label: { color: pal.text, formatter: "{b}\n{d}%" }, data: zones.map((z) => ({ name: z.zone.split(" ")[0], value: Number(z.sales.toFixed(0)) })), color: [pal.cobalt, pal.green, pal.violet, pal.amber, pal.teal, pal.red] }],
     });
   }
 
-  // ---------- TAB 7: 优化项目与效果追踪看板 (团队价值与品牌优化经验库) ----------
+  // ---------- TAB 8: 团队跟进事项 & 优化项目五问经验库 ----------
   function getAllProjects() {
     const seeded = state.raw?.optimization_tracker?.seeded_projects || [];
     const overrides = state.customProjects.overrides || {};
     const added = state.customProjects.added || [];
     const deleted = new Set(state.customProjects.deleted || []);
-    const mergedSeeded = seeded
-      .filter((p) => !deleted.has(p.id))
-      .map((p) => (overrides[p.id] ? { ...p, ...overrides[p.id] } : p));
-    return [...added, ...mergedSeeded];
-  }
-
-  function saveProjectsStore() {
-    try { localStorage.setItem(PROJECTS_KEY, JSON.stringify(state.customProjects)); } catch {}
+    return [...added, ...seeded.filter((p) => !deleted.has(p.id)).map((p) => (overrides[p.id] ? { ...p, ...overrides[p.id] } : p))];
   }
 
   function renderTrackerTab() {
@@ -2293,43 +2209,45 @@
       if (state.trackerStatusFilter !== "ALL" && p.status !== state.trackerStatusFilter) return false;
       return true;
     });
-
-    const effCnt = brandProjs.filter((p) => p.status === "有效").length;
-    const obsCnt = brandProjs.filter((p) => p.status === "观察中" || p.status === "待验证").length;
-    const failCnt = brandProjs.filter((p) => p.status === "无效/回滚").length;
-
-    const statusBadgeCls = (st) => (st === "有效" ? "ok" : st === "无效/回滚" ? "bad" : st === "观察中" ? "warn" : "p1");
     const statusOpts = ["待验证", "观察中", "有效", "无效/回滚"];
 
     $("tab-tracker").innerHTML = `
-      <div class="kpi-grid-4">
-        <div class="kpi-card">
-          <div class="kpi-label"><span>经验库收录优化项目</span><span class="tag">MCP 审计 + 团队录入</span></div>
-          <div class="kpi-value">${brandProjs.length} 项</div>
-          <div class="kpi-sub">覆盖广告 / 运营 / SEO 全岗位动作沉淀</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>已验证有效项目</span><span class="tag ok">可复制打法</span></div>
-          <div class="kpi-value" style="color:var(--positive);">${effCnt} 项</div>
-          <div class="kpi-sub">经过样本与对照组验证的正向优化</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>观察中 / 待验证</span><span class="tag warn">防过早下结论</span></div>
-          <div class="kpi-value">${obsCnt} 项</div>
-          <div class="kpi-sub">等待归因窗口成熟或剔除促销干扰</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-label"><span>12 月同期促销与大事件</span><span class="tag">对照组参考基准</span></div>
-          <div class="kpi-value">${promos.length} 条</div>
-          <div class="kpi-sub">无效/回滚已沉淀 ${failCnt} 项，避免新人重复踩坑</div>
-        </div>
-      </div>
-
+      <!-- Synced Team Follow-up Tickets from Screen 4 -->
       <div class="panel">
         <div class="panel-header">
           <div>
-            <h2 class="panel-title">团队优化项目与效果追踪看板（品牌优化经验库）</h2>
-            <div class="panel-sub">不仅看结果波动，更追踪团队做了什么、哪些动作真正有效；点击任意行展开「防误判四要素 + 团队复盘五问」</div>
+            <h2 class="panel-title">📋 团队异常跟进清单（与第四屏预警中心实时同步 · ${state.followups.length} 项）</h2>
+            <div class="panel-sub">在异常预警中心点击「+ 加入跟进事项」会自动进入此列表，完成后可直接沉淀为下方优化项目经验</div>
+          </div>
+          <button class="btn btn-sm" data-jump-alerts="1">去第四屏挑选异常 →</button>
+        </div>
+        <div class="panel-body">
+          ${
+            state.followups.length
+              ? `<div class="table-wrap"><table class="data-table"><thead><tr><th>级别</th><th>品牌</th><th>跟进事项</th><th>预估影响</th><th>负责人</th><th>状态</th><th class="num">操作</th></tr></thead><tbody>${state.followups
+                  .map(
+                    (f) => `<tr>
+                      <td><span class="tag ${f.priority.toLowerCase()}">${f.priority}</span></td>
+                      <td><span class="brand-pill ${f.brand === "DELLA" ? "della" : "belleze"}">${f.brand}</span></td>
+                      <td><strong>${esc(f.title)}</strong></td>
+                      <td style="color:var(--critical);font-weight:650;">${esc(f.impact_label)}</td>
+                      <td>${esc(f.owner)}</td>
+                      <td><select class="status-select ${f.status === "已完成" ? "st-done" : "st-doing"}" data-fu-st="${esc(f.id)}">${["待跟进", "处理中", "已完成"].map((o) => `<option value="${o}" ${f.status === o ? "selected" : ""}>${o}</option>`).join("")}</select></td>
+                      <td class="num"><button class="btn btn-ghost btn-sm" data-fu-del="${esc(f.id)}">移除</button></td>
+                    </tr>`
+                  )
+                  .join("")}</tbody></table></div>`
+              : `<div class="empty-state" style="padding:16px;">暂无异常跟进事项，可在「04 异常预警中心」一键添加。</div>`
+          }
+        </div>
+      </div>
+
+      <!-- 5-Question Brand Optimization Playbook -->
+      <div class="panel">
+        <div class="panel-header">
+          <div>
+            <h2 class="panel-title">📚 团队优化项目与效果追踪看板（品牌优化经验库）</h2>
+            <div class="panel-sub">不仅看结果波动，更追踪团队动作与验证结果；点击任意行展开「防误判四要素 + 复盘五问」</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button class="btn btn-primary btn-sm" id="btnAddProject">+ 录入优化项目（复盘五问）</button>
@@ -2349,173 +2267,105 @@
 
           <div class="table-wrap">
             <table class="data-table">
-              <thead>
-                <tr>
-                  <th style="width:130px;">负责人</th>
-                  <th style="width:82px;">品牌</th>
-                  <th>优化项目（点击展开五问复盘）</th>
-                  <th>优化前</th>
-                  <th>优化后</th>
-                  <th>效果</th>
-                  <th style="width:110px;">状态</th>
-                  <th style="width:76px;text-align:right;">复盘</th>
-                </tr>
-              </thead>
+              <thead><tr><th>负责人</th><th>品牌</th><th>优化项目（点击展开五问）</th><th>优化前</th><th>优化后</th><th>效果</th><th>状态</th><th class="num">复盘</th></tr></thead>
               <tbody>
-                ${
-                  filtered.length
-                    ? filtered
-                        .map((p) => {
-                          const isExp = Boolean(state.expandedProjects[p.id]);
-                          const impCls = p.impact_dir === "up" ? "ok" : p.impact_dir === "down" ? "bad" : p.impact_dir === "warn" ? "warn" : "neutral";
-                          return `
-                            <tr data-proj-toggle="${esc(p.id)}" style="cursor:pointer;">
-                              <td>
-                                <strong>${esc(p.owner)}</strong>
-                                <div><span class="tag" style="margin-top:2px;">${esc(p.role)}</span></div>
+                ${filtered
+                  .map((p) => {
+                    const isExp = Boolean(state.expandedProjects[p.id]);
+                    const impCls = p.impact_dir === "up" ? "ok" : p.impact_dir === "down" ? "bad" : p.impact_dir === "warn" ? "warn" : "neutral";
+                    return `
+                      <tr data-proj-toggle="${esc(p.id)}" style="cursor:pointer;">
+                        <td><strong>${esc(p.owner)}</strong><div><span class="tag">${esc(p.role)}</span></div></td>
+                        <td><span class="brand-pill ${p.brand === "DELLA" ? "della" : "belleze"}">${esc(p.brand)}</span></td>
+                        <td><strong>${esc(p.project)}</strong><div class="panel-sub">周期：${esc(p.test_window)}</div></td>
+                        <td class="mono" style="font-size:12px;">${esc(p.before_metric)}</td>
+                        <td class="mono" style="font-size:12px;"><strong>${esc(p.after_metric)}</strong></td>
+                        <td><span class="tag ${impCls}">${esc(p.impact)}</span></td>
+                        <td onclick="event.stopPropagation();">
+                          <select class="status-select ${p.status === "有效" ? "st-done" : p.status === "观察中" ? "st-doing" : "st-todo"}" data-proj-status="${esc(p.id)}">
+                            ${statusOpts.map((opt) => `<option value="${opt}" ${p.status === opt ? "selected" : ""}>${opt}</option>`).join("")}
+                          </select>
+                        </td>
+                        <td class="num"><button type="button" class="btn btn-ghost btn-sm">${isExp ? "收起 ▴" : "五问 ▾"}</button></td>
+                      </tr>
+                      ${
+                        isExp
+                          ? `<tr class="alert-expand-row">
+                              <td colspan="8">
+                                <div class="five-q-meta">
+                                  <div class="meta-chip-box"><div class="kv-label">📅 测试周期</div><div><strong>${esc(p.test_window)}</strong></div></div>
+                                  <div class="meta-chip-box"><div class="kv-label">📊 样本量</div><div>${esc(p.sample_size)}</div></div>
+                                  <div class="meta-chip-box"><div class="kv-label">⚖️ 对照组设定</div><div>${esc(p.control_group)}</div></div>
+                                  <div class="meta-chip-box"><div class="kv-label">🏷️ 同期促销变化</div><div>${esc(p.promo_context)}</div></div>
+                                </div>
+                                <div class="five-q-grid">
+                                  <div class="q-card"><div class="q-card-title">1. 你发现了什么问题？</div><div>${esc(p.q1_problem)}</div></div>
+                                  <div class="q-card"><div class="q-card-title">2. 这个问题影响了多少业务？</div><div>${esc(p.q2_impact)}</div></div>
+                                  <div class="q-card"><div class="q-card-title">3. 你采取了什么措施？</div><div>${esc(p.q3_action)}</div></div>
+                                  <div class="q-card"><div class="q-card-title">4. 你预期改善多少？</div><div>${esc(p.q4_expected)}</div></div>
+                                  <div class="q-card q-result"><div class="q-card-title">5. 最终验证结果如何？</div><div>${esc(p.q5_result)}</div></div>
+                                </div>
+                                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;">
+                                  <span class="panel-sub">审计溯源：${esc(p.mcp_source || "团队录入")}</span>
+                                  <div style="display:flex;gap:8px;">
+                                    <button type="button" class="btn btn-sm" data-proj-edit="${esc(p.id)}">编辑五问</button>
+                                    ${p.is_custom ? `<button type="button" class="btn btn-sm" data-proj-del="${esc(p.id)}">删除</button>` : ""}
+                                  </div>
+                                </div>
                               </td>
-                              <td><span class="brand-pill ${p.brand === "DELLA" ? "della" : "belleze"}">${esc(p.brand)}</span></td>
-                              <td>
-                                <strong>${esc(p.project)}</strong>
-                                <div class="panel-sub" style="margin-top:2px;">测试周期：${esc(p.test_window)}</div>
-                              </td>
-                              <td class="mono" style="font-size:12px;">${esc(p.before_metric)}</td>
-                              <td class="mono" style="font-size:12px;"><strong>${esc(p.after_metric)}</strong></td>
-                              <td><span class="tag ${impCls}">${esc(p.impact)}</span></td>
-                              <td onclick="event.stopPropagation();">
-                                <select class="status-select ${p.status === "有效" ? "st-done" : p.status === "观察中" ? "st-doing" : "st-todo"}" data-proj-status="${esc(p.id)}">
-                                  ${statusOpts.map((opt) => `<option value="${opt}" ${p.status === opt ? "selected" : ""}>${opt}</option>`).join("")}
-                                </select>
-                              </td>
-                              <td style="text-align:right;"><button type="button" class="btn btn-ghost btn-sm">${isExp ? "收起 ▴" : "五问 ▾"}</button></td>
-                            </tr>
-                            ${
-                              isExp
-                                ? `<tr class="alert-expand-row">
-                                    <td colspan="8">
-                                      <div class="five-q-meta">
-                                        <div class="meta-chip-box"><div class="kv-label">📅 测试周期</div><div><strong>${esc(p.test_window)}</strong></div></div>
-                                        <div class="meta-chip-box"><div class="kv-label">📊 样本量</div><div>${esc(p.sample_size)}</div></div>
-                                        <div class="meta-chip-box"><div class="kv-label">⚖️ 对照组设定</div><div>${esc(p.control_group)}</div></div>
-                                        <div class="meta-chip-box"><div class="kv-label">🏷️ 同期促销变化（防误判）</div><div>${esc(p.promo_context)}</div></div>
-                                      </div>
-                                      <div class="five-q-grid">
-                                        <div class="q-card"><div class="q-card-title">1. 你发现了什么问题？</div><div>${esc(p.q1_problem)}</div></div>
-                                        <div class="q-card"><div class="q-card-title">2. 这个问题影响了多少业务？</div><div>${esc(p.q2_impact)}</div></div>
-                                        <div class="q-card"><div class="q-card-title">3. 你采取了什么措施？</div><div>${esc(p.q3_action)}</div></div>
-                                        <div class="q-card"><div class="q-card-title">4. 你预期改善多少？</div><div>${esc(p.q4_expected)}</div></div>
-                                        <div class="q-card q-result"><div class="q-card-title">5. 最终验证结果如何？</div><div>${esc(p.q5_result)}</div></div>
-                                      </div>
-                                      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;flex-wrap:wrap;gap:8px;">
-                                        <span class="panel-sub">审计溯源：${esc(p.mcp_source || "团队手动录入")}</span>
-                                        <div style="display:flex;gap:8px;">
-                                          <button type="button" class="btn btn-sm" data-proj-edit="${esc(p.id)}">编辑五问与结论</button>
-                                          ${p.is_custom ? `<button type="button" class="btn btn-sm" data-proj-del="${esc(p.id)}">删除</button>` : ""}
-                                        </div>
-                                      </div>
-                                    </td>
-                                  </tr>`
-                                : ""
-                            }`;
-                        })
-                        .join("")
-                    : `<tr><td colspan="8" class="empty-state">当前筛选条件下暂无优化项目，点击右上角「+ 录入优化项目」开始沉淀团队经验</td></tr>`
-                }
-              </tbody>
-            </table>
-          </div>
-          <div class="disclaimer-note">
-            📚 <strong>经验库治理原则</strong>：所有重要优化必须同时记录<strong>测试周期、样本量、对照组、同期促销变化</strong>与<strong>复盘五问</strong>，避免将节假日/大促自然波动误判为优化成果；长期沉淀后，新成员入职即可一键查阅历史验证结论。
-          </div>
-        </div>
-      </div>
-
-      <!-- Concurrent Promo & Marketing Events Context Ledger -->
-      <div class="panel">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">12 月同期促销与站内大事件台账（MCP 实测 · 实验防误判参考）</h2>
-            <div class="panel-sub">评估任何优化项目前后效果时，先核对是否与下方促销/群发/折扣窗口重叠</div>
-          </div>
-        </div>
-        <div class="panel-body">
-          <div class="table-wrap" style="max-height:260px;overflow-y:auto;">
-            <table class="data-table">
-              <thead><tr><th>日期</th><th>事件类型</th><th>渠道</th><th>活动/规则名称</th><th>状态</th></tr></thead>
-              <tbody>
-                ${promos
-                  .map(
-                    (ev) => `<tr>
-                      <td class="mono"><strong>${esc(ev.date)}</strong></td>
-                      <td><span class="tag">${esc(ev.category)}</span></td>
-                      <td>${esc(ev.channel)}</td>
-                      <td>${esc(ev.title)}</td>
-                      <td><span class="tag ok">${esc(ev.status)}</span></td>
-                    </tr>`
-                  )
+                            </tr>`
+                          : ""
+                      }`;
+                  })
                   .join("")}
               </tbody>
             </table>
           </div>
         </div>
       </div>
+
+      <div class="panel">
+        <div class="panel-header"><h2 class="panel-title">12 月同期促销与站内大事件台账（实验防误判参考 · ${promos.length} 条）</h2></div>
+        <div class="panel-body">
+          <div class="table-wrap" style="max-height:240px;overflow-y:auto;">
+            <table class="data-table"><thead><tr><th>日期</th><th>类型</th><th>渠道</th><th>活动名称</th><th>状态</th></tr></thead><tbody>${promos.map((ev) => `<tr><td class="mono"><strong>${esc(ev.date)}</strong></td><td><span class="tag">${esc(ev.category)}</span></td><td>${esc(ev.channel)}</td><td>${esc(ev.title)}</td><td><span class="tag ok">${esc(ev.status)}</span></td></tr>`).join("")}</tbody></table>
+          </div>
+        </div>
+      </div>
     `;
 
-    $("btnAddProject")?.addEventListener("click", () => openProjectDrawer(null));
-    $("trackerRolePills")?.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-role]");
-      if (btn) { state.trackerRoleFilter = btn.dataset.role; renderTrackerTab(); }
-    });
-    $("trackerStatusPills")?.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-st]");
-      if (btn) { state.trackerStatusFilter = btn.dataset.st; renderTrackerTab(); }
-    });
-    document.querySelectorAll("[data-proj-toggle]").forEach((tr) => {
-      tr.addEventListener("click", () => {
-        const id = tr.dataset.projToggle;
-        state.expandedProjects[id] = !state.expandedProjects[id];
-        renderTrackerTab();
+    document.querySelectorAll("[data-jump-alerts]").forEach((b) => b.addEventListener("click", () => switchTab("alerts")));
+    document.querySelectorAll("[data-fu-st]").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const it = state.followups.find((x) => x.id === sel.dataset.fuSt);
+        if (it) { it.status = sel.value; saveFollowups(); renderTrackerTab(); }
       });
     });
+    document.querySelectorAll("[data-fu-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.followups = state.followups.filter((x) => x.id !== btn.dataset.fuDel);
+        saveFollowups(); renderHeaderMeta(); renderTrackerTab();
+      });
+    });
+    $("btnAddProject")?.addEventListener("click", () => openProjectDrawer(null));
+    $("trackerRolePills")?.addEventListener("click", (e) => { const b = e.target.closest("[data-role]"); if (b) { state.trackerRoleFilter = b.dataset.role; renderTrackerTab(); } });
+    $("trackerStatusPills")?.addEventListener("click", (e) => { const b = e.target.closest("[data-st]"); if (b) { state.trackerStatusFilter = b.dataset.st; renderTrackerTab(); } });
+    document.querySelectorAll("[data-proj-toggle]").forEach((tr) => tr.addEventListener("click", () => { state.expandedProjects[tr.dataset.projToggle] = !state.expandedProjects[tr.dataset.projToggle]; renderTrackerTab(); }));
     document.querySelectorAll("[data-proj-status]").forEach((sel) => {
       sel.addEventListener("change", () => {
         const id = sel.dataset.projStatus;
         const added = state.customProjects.added || [];
         const idx = added.findIndex((x) => x.id === id);
         if (idx >= 0) added[idx].status = sel.value;
-        else {
-          state.customProjects.overrides = state.customProjects.overrides || {};
-          state.customProjects.overrides[id] = { ...(state.customProjects.overrides[id] || {}), status: sel.value };
-        }
-        saveProjectsStore();
-        renderHeaderMeta();
-        renderTrackerTab();
-        showToast(`优化项目状态已更新为「${sel.value}」`);
+        else { state.customProjects.overrides = state.customProjects.overrides || {}; state.customProjects.overrides[id] = { ...(state.customProjects.overrides[id] || {}), status: sel.value }; }
+        saveProjectsStore(); renderTrackerTab(); showToast(`状态已更新为「${sel.value}」`);
       });
     });
-    document.querySelectorAll("[data-proj-edit]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const found = getAllProjects().find((x) => x.id === btn.dataset.projEdit);
-        if (found) openProjectDrawer(found);
-      });
-    });
-    document.querySelectorAll("[data-proj-del]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const id = btn.dataset.projDel;
-        state.customProjects.added = (state.customProjects.added || []).filter((x) => x.id !== id);
-        saveProjectsStore();
-        renderHeaderMeta();
-        renderTrackerTab();
-        showToast("已删除自定义优化项目");
-      });
-    });
+    document.querySelectorAll("[data-proj-edit]").forEach((btn) => btn.addEventListener("click", () => { const f = getAllProjects().find((x) => x.id === btn.dataset.projEdit); if (f) openProjectDrawer(f); }));
+    document.querySelectorAll("[data-proj-del]").forEach((btn) => btn.addEventListener("click", () => { state.customProjects.added = (state.customProjects.added || []).filter((x) => x.id !== btn.dataset.projDel); saveProjectsStore(); renderHeaderMeta(); renderTrackerTab(); }));
     $("btnExportPlaybook")?.addEventListener("click", () => {
-      const payload = { exported_at: new Date().toISOString(), projects: getAllProjects() };
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `Brand_Optimization_Playbook_${state.raw.meta.latest_closed_day}.json`;
-      a.click();
+      const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), projects: getAllProjects(), followups: state.followups }, null, 2)], { type: "application/json;charset=utf-8" });
+      const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "Brand_Optimization_Playbook_v4.json"; a.click();
       showToast("品牌优化经验库 JSON 已导出");
     });
     $("inpImportPlaybook")?.addEventListener("change", (e) => {
@@ -2526,28 +2376,42 @@
         try {
           const parsed = JSON.parse(reader.result);
           const list = Array.isArray(parsed) ? parsed : parsed.projects;
-          if (!Array.isArray(list)) throw new Error("格式无效");
+          if (!Array.isArray(list)) throw new Error("bad");
           const seededIds = new Set((state.raw?.optimization_tracker?.seeded_projects || []).map((x) => x.id));
           state.customProjects.added = list.filter((x) => !seededIds.has(x.id)).map((x) => ({ ...x, is_custom: true }));
           state.customProjects.overrides = {};
           list.filter((x) => seededIds.has(x.id)).forEach((x) => { state.customProjects.overrides[x.id] = x; });
-          saveProjectsStore();
-          renderHeaderMeta();
-          renderTrackerTab();
-          showToast(`成功导入 ${list.length} 条经验库项目`);
-        } catch {
-          showToast("导入失败：请上传标准经验库 JSON 文件");
-        }
+          saveProjectsStore(); renderHeaderMeta(); renderTrackerTab(); showToast(`成功导入 ${list.length} 条经验库项目`);
+        } catch { showToast("导入失败：请上传标准 JSON 文件"); }
       };
       reader.readAsText(file);
     });
+  }
+
+  // ---------- Drawers (Target Editor, 5-Question Project Editor, Source Health) ----------
+  const TARGET_FIELDS = [
+    ["net_sales", "月度净销售额目标 ($)"],
+    ["contrib_profit", "月度利润目标 ($)"],
+    ["ad_spend", "月度广告预算 ($)"],
+    ["contrib_margin_pct", "目标利润率 (%)"],
+    ["mer", "目标全站 MER (x)"],
+    ["orders", "月度订单量目标"],
+  ];
+
+  function openTargetsDrawer() {
+    $("targetsDrawer").classList.remove("hidden");
+    const dt = getBrandTargets("DELLA"), bt = getBrandTargets("BELLEZE");
+    const renderFields = (prefix, obj) =>
+      TARGET_FIELDS.map(([k, lbl]) => `<div class="form-group"><label>${lbl}</label><input class="input" type="number" step="any" data-tbrand="${prefix}" data-tkey="${k}" value="${obj[k] ?? ""}" /></div>`).join("");
+    $("dellaTargetFields").innerHTML = renderFields("DELLA", dt);
+    $("bellezeTargetFields").innerHTML = renderFields("BELLEZE", bt);
   }
 
   function openProjectDrawer(proj) {
     $("projectDrawer").classList.remove("hidden");
     $("projectDrawerTitle").textContent = proj ? "编辑优化项目与复盘五问" : "录入新优化项目（复盘五问）";
     $("pfId").value = proj ? proj.id : "";
-    $("pfBrand").value = proj ? proj.brand : (state.brand === "BELLEZE" ? "BELLEZE" : "DELLA");
+    $("pfBrand").value = proj ? proj.brand : state.brand === "BELLEZE" ? "BELLEZE" : "DELLA";
     $("pfRole").value = proj ? proj.role : "广告";
     $("pfOwner").value = proj ? proj.owner : "";
     $("pfStatus").value = proj ? proj.status : "待验证";
@@ -2566,289 +2430,244 @@
     $("pfQ5").value = proj ? proj.q5_result : "";
   }
 
-  // ---------- Drawers: Target Editor & Source Health ----------
-  const TARGET_FIELDS = [
-    ["net_sales", "月度净销售额目标 ($)"],
-    ["orders", "月度订单量目标 (单)"],
-    ["ad_spend", "月度广告预算 ($)"],
-    ["contrib_profit", "广告后贡献利润目标 ($)"],
-    ["contrib_margin_pct", "贡献利润率目标 (%)"],
-    ["mer", "综合 MER 目标 (x)"],
-    ["cvr_pct", "网站转化率目标 (%)"],
-    ["aov", "客单价目标 ($)"],
-    ["organic_share_pct", "自然搜索占比目标 (%)"],
-  ];
-
-  function openTargetsDrawer() {
-    $("targetsDrawer").classList.remove("hidden");
-    const dt = getBrandTargets("DELLA");
-    const bt = getBrandTargets("BELLEZE");
-    $("dellaTargetsGrid").innerHTML = TARGET_FIELDS.map(
-      ([k, lbl]) => `<div>
-        <label class="field-label">${esc(lbl)}</label>
-        <input class="input" type="number" step="any" data-brand="DELLA" data-key="${k}" value="${dt[k]}" />
-      </div>`
-    ).join("");
-    $("bellezeTargetsGrid").innerHTML = TARGET_FIELDS.map(
-      ([k, lbl]) => `<div>
-        <label class="field-label">${esc(lbl)}</label>
-        <input class="input" type="number" step="any" data-brand="BELLEZE" data-key="${k}" value="${bt[k]}" />
-      </div>`
-    ).join("");
-  }
-
   function openSettingsDrawer() {
     $("settingsDrawer").classList.remove("hidden");
-    const D = state.raw.brands.DELLA.profit;
-    const B = state.raw.brands.BELLEZE.profit;
+    const dpD = state.raw.dual_profit.DELLA, dpB = state.raw.dual_profit.BELLEZE;
     $("methodologyBox").innerHTML = `
-      <div><strong>1. 广告后贡献利润</strong> = 独立站净销售额 × 品牌广告前贡献率 − 全渠道官方广告花费</div>
-      <div style="margin-top:6px;">• <strong>DELLA 广告前贡献率 ${D.pre_ad_margin_pct}%</strong>（保本 MER <strong>${D.breakeven_mer}x</strong>）：来源 2026-12 MSKU成本表（Shopify 净销 $${D.workbook_dec_sales.toLocaleString()}，广告后净利 $${D.workbook_dec_profit.toLocaleString()}，已扣广告费与 12/1–12/28 全渠道真实广告花费完全一致；对照 10–11 月普通利润表 27.61%）。</div>
-      <div style="margin-top:4px;">• <strong>BELLEZE 广告前贡献率 ${B.pre_ad_margin_pct}%</strong>（保本 MER <strong>${B.breakeven_mer}x</strong>）：来源 2026-10~11 普通利润表 Shopify 实测 30.14%，与 12 月 MSKU成本表反算（30.14%）精确吻合。</div>
-      <div style="margin-top:6px;"><strong>2. 全渠道广告花费</strong>：DELLA = Google + Meta(国内+美国双户) + Bing；BELLEZE = Google + Meta(双户) + Bing + Pinterest。</div>
-      <div style="margin-top:4px;"><strong>3. 月底预测模型</strong>：按 12/1–12/28 已闭日均速率线性外推至 31 天；剩余日需销售额 = max(0, 目标 − 累计) ÷ 剩余 3 天。</div>
+      <p style="margin:0 0 8px;"><strong>第一套：实时预估利润（用于当日经营决策）</strong><br/>按所选美西时间区间内 Shopify 净销售额 × 广告前贡献利润率 − 当期全渠道实花广告费计算。DELLA 基准 26.77%（12-29 SKU加权 ${dpD.d29_sku_weighted_pre_ad_pct}%，保本 MER 3.74x，策略红线 ≤17%）；BELLEZE 基准 30.14%（12-29 SKU加权 ${dpB.d29_sku_weighted_pre_ad_pct}%，保本 MER 3.32x，策略红线 ≤21%）。</p>
+      <p style="margin:0;"><strong>第二套：实际核算利润（用于月度复盘与绩效考核）</strong><br/>直接读取公司财务 MSKU 成本表 Shopify 渠道（${esc(dpD.actual_cutoff)}）：DELLA 实算净利 <strong>${fmtUSD(dpD.actual_booked_profit, 2)} (${dpD.actual_booked_rate_pct}%)</strong>，BELLEZE 实算净利 <strong>${fmtUSD(dpB.actual_booked_profit, 2)} (${dpB.actual_booked_rate_pct}%)</strong>。两套口径并列展示偏差，持续校准预估模型。</p>
     `;
     $("sourceHealthGrid").innerHTML = (state.raw.source_health || [])
-      .map(
-        (s) => `<div class="watermark-item">
-          <div style="font-weight:700;">${esc(s.label)}</div>
-          <div style="margin-top:4px;display:flex;justify-content:space-between;align-items:center;">
-            <span class="tag ${s.status === "ok" ? "ok" : "warn"}">${s.status === "ok" ? "正常" : "关注"}</span>
-            <span class="mono">${esc(s.watermark)}</span>
-          </div>
-          <div class="panel-sub" style="margin-top:3px;">${esc(s.note)}</div>
-        </div>`
-      )
+      .map((s) => `<div class="watermark-item"><div style="display:flex;justify-content:space-between;gap:6px;"><strong>${esc(s.label)}</strong><span class="tag ${s.status === "ok" ? "ok" : "warn"}">${esc(s.watermark)}</span></div><div class="panel-sub" style="margin-top:3px;">${esc(s.note)}</div></div>`)
       .join("");
   }
 
-  // ---------- Export Markdown Briefing ----------
-  function exportMarkdown() {
-    const m = state.raw.meta;
-    const v = getActiveView();
-    const d28 = v.kpis.d28;
-    const mtd = v.kpis.mtd;
-    const t = v.targets;
-    const projSales = (mtd.net_sales / m.days_elapsed) * m.days_in_month;
-    const projProfit = (mtd.contrib_profit / m.days_elapsed) * m.days_in_month;
-    const remSales = Math.max(0, t.net_sales - mtd.net_sales);
+  function exportMarkdownBrief() {
+    const range = resolveDateRange();
+    const db = getBrandPeriodBundle("DELLA", range).cur;
+    const bb = getBrandPeriodBundle("BELLEZE", range).cur;
+    const dpD = state.raw.dual_profit.DELLA, dpB = state.raw.dual_profit.BELLEZE;
     const lines = [
-      `# ${v.label} 高管经营简报（美西闭日：${m.latest_closed_day}）`,
-      ``,
-      `## 1. 经营核心指标与月底预测`,
-      `- 时间进度：${m.days_elapsed}/${m.days_in_month} 天 (${m.time_progress_pct}%)，剩余 ${m.days_remaining} 天`,
-      `- 净销售额：昨日 ${fmtUSD(d28.net_sales, 0)} | 本月累计 ${fmtUSD(mtd.net_sales, 0)} / 目标 ${fmtUSD(t.net_sales, 0)} (${(mtd.net_sales / t.net_sales * 100).toFixed(1)}%) | 预计月底 ${fmtUSD(projSales, 0)}`,
-      `- 广告花费：昨日 ${fmtUSD(d28.ad_spend, 0)} | 本月累计 ${fmtUSD(mtd.ad_spend, 0)} / 预算 ${fmtUSD(t.ad_spend, 0)} | 剩余可用预算 ${fmtUSD(t.ad_spend - mtd.ad_spend, 0)}`,
-      `- **广告后贡献利润**：昨日 ${fmtUSD(d28.contrib_profit, 0)} (${fmtPct(d28.contrib_margin_pct, 2)}) | 本月累计 ${fmtUSD(mtd.contrib_profit, 0)} (${fmtPct(mtd.contrib_margin_pct, 2)}) / 目标 ${fmtUSD(t.contrib_profit, 0)} (${(mtd.contrib_profit / t.contrib_profit * 100).toFixed(1)}%) | 预计月底 ${fmtUSD(projProfit, 0)}`,
-      `- **综合 MER**：昨日 ${fmtX(d28.mer)} | 本月累计 ${fmtX(mtd.mer)}（目标 ${fmtX(t.mer)}，保本线 ${fmtX(v.profit.breakeven_mer)}）`,
-      `- 剩余每天需完成销售额：${remSales > 0 ? fmtUSD(remSales / m.days_remaining, 0) : "已达标"}`,
-      `- 网站转化率：${fmtPct(mtd.cvr_pct, 2)} | 客单价：${fmtUSD(mtd.aov, 0)} | 自然搜索销售额占比：${fmtPct(mtd.organic_share_pct, 1)}`,
-      ``,
-      `## 2. 团队异常预警清单（共 ${v.alerts.length} 项）`,
-      ...v.alerts.map((a) => `- [${a.priority}] [${a.brand}] (${a.owner} · ${state.alertStatuses[a.id] || a.default_status}) ${a.title} — ${a.summary}`),
+      `# DELLA & BELLEZE 独立站高管经营简报 (${range.label})`,
+      `- 数据快照：${state.raw.meta.observed_at_pacific} PT`,
+      `- 策略与广告红线：DELLA 规模增长·稳利润 (≤17%) | BELLEZE 扩大规模 (≤21%)`,
+      "",
+      "## 1. 核心经营指标",
+      `| 指标 | DELLA | BELLEZE | 合计 |`,
+      `|---|---:|---:|---:|`,
+      `| 净销售额 | ${fmtUSD(db.net_sales, 2)} | ${fmtUSD(bb.net_sales, 2)} | ${fmtUSD(db.net_sales + bb.net_sales, 2)} |`,
+      `| 退货调整 | ${fmtSignedUSD(db.returns, 2)} | ${fmtSignedUSD(bb.returns, 2)} | ${fmtSignedUSD(db.returns + bb.returns, 2)} |`,
+      `| 广告总花费 | ${fmtUSD(db.ad_spend, 2)} | ${fmtUSD(bb.ad_spend, 2)} | ${fmtUSD(db.ad_spend + bb.ad_spend, 2)} |`,
+      `| 全站 MER (净销/退货前) | ${fmtX(db.mer_net)} / ${fmtX(db.mer_pre_ret)} | ${fmtX(bb.mer_net)} / ${fmtX(bb.mer_pre_ret)} | — |`,
+      `| 财务实算利润 (MSKU至12-29) | ${fmtUSD(dpD.actual_booked_profit, 0)} (${dpD.actual_booked_rate_pct}%) | ${fmtUSD(dpB.actual_booked_profit, 0)} (${dpB.actual_booked_rate_pct}%) | ${fmtUSD(dpD.actual_booked_profit + dpB.actual_booked_profit, 0)} |`,
+      "",
+      "## 2. 按影响金额排序 TOP 5 异常",
+      ...state.raw.anomalies_v4.slice(0, 5).map((a) => `- **[${a.priority}][${a.brand}][${a.impact_label}]** ${a.title}（跟进：${a.owners}）`),
     ];
     const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `DTC_Executive_Brief_${v.brandKey}_${m.latest_closed_day}.md`;
-    a.click();
+    const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = `Executive_Brief_${range.preset}_2026-12-30.md`; a.click();
     showToast("高管 Markdown 简报已导出");
   }
 
-  // ---------- Navigation & Switching ----------
-  function switchBrand(br) {
-    if (!["ALL", "DELLA", "BELLEZE"].includes(br) || br === state.brand) return;
-    state.brand = br;
-    document.querySelectorAll(".brand-btn").forEach((b) => b.classList.toggle("active", b.dataset.brand === br));
+  // ---------- Tab & Date Switching ----------
+  function switchTab(tabId) {
+    state.activeTab = tabId;
+    document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tabId));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tabId}`));
+    renderCurrentTab();
+  }
+
+  function setDatePreset(preset) {
+    state.preset = preset;
+    document.querySelectorAll("#datePresetBar .date-pill").forEach((b) => b.classList.toggle("active", b.dataset.preset === preset));
+    $("customDateWrap").classList.toggle("hidden", preset !== "custom");
+    // Sync channel window when matching
+    if (preset === "yesterday") state.chWindow = "d29";
+    else if (preset === "last7") state.chWindow = "7d";
+    else if (preset === "last14") state.chWindow = "14d";
+    else if (preset === "mtd") state.chWindow = "mtd";
+    else if (preset === "lastmonth") state.chWindow = "nov";
     renderHeaderMeta();
     renderCurrentTab();
   }
 
-  function switchTab(tab) {
-    state.activeTab = tab;
-    document.querySelectorAll(".nav-tab").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
-    document.querySelectorAll(".tab-view").forEach((v) => v.classList.toggle("hidden", v.id !== `tab-${tab}`));
-    renderCurrentTab();
-  }
-
   function renderCurrentTab() {
-    if (!state.raw) return;
+    disposeCharts();
     if (state.activeTab === "overview") renderOverview();
+    else if (state.activeTab === "targets") renderTargetsTab();
+    else if (state.activeTab === "channels") renderChannelsTab();
+    else if (state.activeTab === "alerts") renderAlertsTab();
     else if (state.activeTab === "products") renderProductsTab();
-    else if (state.activeTab === "ads") renderAdsTab();
-    else if (state.activeTab === "funnel") renderFunnelTab();
-    else if (state.activeTab === "seo") renderSeoTab();
+    else if (state.activeTab === "growth") renderGrowthTab();
     else if (state.activeTab === "selection") renderSelectionTab();
     else if (state.activeTab === "tracker") renderTrackerTab();
   }
 
-  function showAuthGate() {
-    $("appShell").classList.add("hidden");
-    $("authOverlay").classList.remove("hidden");
-    setTimeout(() => $("loginPassword")?.focus(), 40);
+  // ---------- Boot & Event Wiring ----------
+  let encryptedBundleCache = null;
+  async function loadEncryptedBundle() {
+    if (encryptedBundleCache) return encryptedBundleCache;
+    const res = await fetch(STATIC_CFG.dataFile + "?v=" + encodeURIComponent(STATIC_CFG.buildId || "v4"));
+    if (!res.ok) throw new Error("无法加载加密数据包 (" + res.status + ")");
+    encryptedBundleCache = await res.json();
+    return encryptedBundleCache;
   }
-  function showAppShell() {
+
+  async function unlockWithPassphrase(passphrase, remember) {
+    const bundle = await loadEncryptedBundle();
+    const data = await decryptPayload(bundle, passphrase);
+    state.raw = data;
+    if (remember) {
+      try { localStorage.setItem(SESSION_KEY, JSON.stringify({ p: passphrase, exp: Date.now() + 30 * 86400000 })); } catch {}
+    } else {
+      try { sessionStorage.setItem(SESSION_KEY, passphrase); } catch {}
+    }
     $("authOverlay").classList.add("hidden");
     $("appShell").classList.remove("hidden");
+    renderHeaderMeta();
+    renderCurrentTab();
   }
 
-  // ---------- Event Binding & Boot ----------
-  function bindEvents() {
+  function bindGlobalEvents() {
     $("loginForm").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const pw = $("loginPassword").value.trim();
+      const rem = $("loginRemember").checked;
       const errEl = $("loginError");
       errEl.classList.add("hidden");
-      const btn = $("loginSubmitBtn");
-      btn.disabled = true;
+      $("loginSubmitBtn").disabled = true;
+      $("loginSubmitBtn").textContent = "解密载入中...";
       try {
-        const pw = $("loginPassword").value;
-        const remember = $("loginRemember").checked;
-        const data = await fetchAndDecrypt(pw);
-        state.raw = data;
-        state.passphrase = pw;
-        try {
-          if (remember) localStorage.setItem(SESSION_KEY, JSON.stringify({ pw, exp: Date.now() + 30 * 86400 * 1000 }));
-          else localStorage.removeItem(SESSION_KEY);
-        } catch {}
-        $("loginPassword").value = "";
-        showAppShell();
-        renderHeaderMeta();
-        renderCurrentTab();
-      } catch (err) {
-        errEl.textContent = err.message;
+        await unlockWithPassphrase(pw, rem);
+      } catch {
+        errEl.textContent = "访问口令不正确或数据解密失败，请重试。";
         errEl.classList.remove("hidden");
       } finally {
-        btn.disabled = false;
+        $("loginSubmitBtn").disabled = false;
+        $("loginSubmitBtn").textContent = "解锁进入决策中心";
       }
-    });
-
-    $("btnLogout").addEventListener("click", () => {
-      state.raw = null;
-      state.passphrase = null;
-      try { localStorage.removeItem(SESSION_KEY); } catch {}
-      showAuthGate();
     });
 
     $("brandSwitcher").addEventListener("click", (e) => {
-      const btn = e.target.closest(".brand-btn");
-      if (btn) switchBrand(btn.dataset.brand);
+      const btn = e.target.closest("[data-brand]");
+      if (!btn || btn.dataset.brand === state.brand) return;
+      state.brand = btn.dataset.brand;
+      document.querySelectorAll("#brandSwitcher .brand-btn").forEach((b) => b.classList.toggle("active", b.dataset.brand === state.brand));
+      renderHeaderMeta();
+      renderCurrentTab();
+    });
+
+    $("datePresetBar").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-preset]");
+      if (btn) setDatePreset(btn.dataset.preset);
+    });
+    $("btnApplyCustomDate").addEventListener("click", () => {
+      state.customStart = $("customStart").value || "2026-12-22";
+      state.customEnd = $("customEnd").value || "2026-12-28";
+      renderHeaderMeta();
+      renderCurrentTab();
+      showToast(`已应用自定义美西区间：${state.customStart} ~ ${state.customEnd}`);
     });
 
     $("navTabs").addEventListener("click", (e) => {
-      const btn = e.target.closest(".nav-tab");
+      const btn = e.target.closest("[data-tab]");
       if (btn) switchTab(btn.dataset.tab);
     });
 
-    $("btnThemeToggle").addEventListener("click", () => setTheme(getTheme() === "dark" ? "light" : "dark"));
-    $("btnExportMd").addEventListener("click", exportMarkdown);
     $("btnOpenTargets").addEventListener("click", openTargetsDrawer);
     $("btnCloseTargets").addEventListener("click", () => $("targetsDrawer").classList.add("hidden"));
-    $("targetsDrawer").addEventListener("click", (e) => { if (e.target === $("targetsDrawer")) $("targetsDrawer").classList.add("hidden"); });
-
-    $("btnOpenSettings").addEventListener("click", openSettingsDrawer);
-    $("btnCloseSettings").addEventListener("click", () => $("settingsDrawer").classList.add("hidden"));
-    $("settingsDrawer").addEventListener("click", (e) => { if (e.target === $("settingsDrawer")) $("settingsDrawer").classList.add("hidden"); });
-
-    $("btnCloseProject")?.addEventListener("click", () => $("projectDrawer").classList.add("hidden"));
-    $("btnCancelProject")?.addEventListener("click", () => $("projectDrawer").classList.add("hidden"));
-    $("projectDrawer")?.addEventListener("click", (e) => { if (e.target === $("projectDrawer")) $("projectDrawer").classList.add("hidden"); });
-
-    $("projectForm")?.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const existingId = $("pfId").value.trim();
-      const imp = $("pfImpact").value.trim();
-      const st = $("pfStatus").value;
-      const obj = {
-        id: existingId || `opt-custom-${Date.now()}`,
-        brand: $("pfBrand").value,
-        role: $("pfRole").value,
-        owner: $("pfOwner").value.trim(),
-        project: $("pfProject").value.trim(),
-        before_metric: $("pfBefore").value.trim(),
-        after_metric: $("pfAfter").value.trim(),
-        impact: imp,
-        impact_dir: st === "有效" || imp.startsWith("+") ? "up" : st === "无效/回滚" ? "down" : "warn",
-        status: st,
-        test_window: $("pfWindow").value.trim(),
-        sample_size: $("pfSample").value.trim(),
-        control_group: $("pfControl").value.trim(),
-        promo_context: $("pfPromo").value.trim(),
-        q1_problem: $("pfQ1").value.trim(),
-        q2_impact: $("pfQ2").value.trim(),
-        q3_action: $("pfQ3").value.trim(),
-        q4_expected: $("pfQ4").value.trim(),
-        q5_result: $("pfQ5").value.trim(),
-      };
-      const seededIds = new Set((state.raw?.optimization_tracker?.seeded_projects || []).map((x) => x.id));
-      if (existingId && seededIds.has(existingId)) {
-        state.customProjects.overrides = state.customProjects.overrides || {};
-        state.customProjects.overrides[existingId] = obj;
-      } else {
-        state.customProjects.added = state.customProjects.added || [];
-        const idx = state.customProjects.added.findIndex((x) => x.id === obj.id);
-        obj.is_custom = true;
-        obj.mcp_source = "团队在线录入（本地持久化，支持导出共享）";
-        if (idx >= 0) state.customProjects.added[idx] = obj;
-        else state.customProjects.added.unshift(obj);
-      }
-      saveProjectsStore();
-      state.expandedProjects[obj.id] = true;
-      $("projectDrawer").classList.add("hidden");
-      renderHeaderMeta();
-      renderTrackerTab();
-      showToast("优化项目与复盘五问已保存至经验库");
-    });
-
-    $("targetsForm").addEventListener("submit", (e) => {
-      e.preventDefault();
+    $("btnSaveTargets").addEventListener("click", () => {
       const next = { DELLA: {}, BELLEZE: {} };
-      document.querySelectorAll("#targetsForm input[data-brand]").forEach((inp) => {
-        const val = Number(inp.value);
-        if (!Number.isNaN(val) && val >= 0) next[inp.dataset.brand][inp.dataset.key] = val;
+      document.querySelectorAll("#targetsDrawer [data-tbrand]").forEach((inp) => {
+        const v = Number(inp.value);
+        if (!Number.isNaN(v) && v > 0) next[inp.dataset.tbrand][inp.dataset.tkey] = v;
       });
       state.customTargets = next;
       try { localStorage.setItem(TARGETS_KEY, JSON.stringify(next)); } catch {}
       $("targetsDrawer").classList.add("hidden");
       renderCurrentTab();
-      showToast("月度目标已保存，达成率与月底预测已实时重算");
+      showToast("月度目标已保存并实时重算全部预测与进度");
     });
-
     $("btnResetTargets").addEventListener("click", () => {
       state.customTargets = {};
       try { localStorage.removeItem(TARGETS_KEY); } catch {}
-      openTargetsDrawer();
+      $("targetsDrawer").classList.add("hidden");
       renderCurrentTab();
       showToast("已恢复默认基准目标");
+    });
+
+    $("btnCloseProject").addEventListener("click", () => $("projectDrawer").classList.add("hidden"));
+    $("btnCancelProject").addEventListener("click", () => $("projectDrawer").classList.add("hidden"));
+    $("projectForm").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const id = $("pfId").value.trim();
+      const item = {
+        id: id || "opt-custom-" + Date.now(),
+        brand: $("pfBrand").value, role: $("pfRole").value, owner: $("pfOwner").value.trim(),
+        status: $("pfStatus").value, project: $("pfProject").value.trim(),
+        before_metric: $("pfBefore").value.trim(), after_metric: $("pfAfter").value.trim(),
+        impact: $("pfImpact").value.trim(), impact_dir: $("pfStatus").value === "有效" ? "up" : $("pfStatus").value === "无效/回滚" ? "down" : "warn",
+        test_window: $("pfWindow").value.trim(), sample_size: $("pfSample").value.trim(),
+        control_group: $("pfControl").value.trim(), promo_context: $("pfPromo").value.trim(),
+        q1_problem: $("pfQ1").value.trim(), q2_impact: $("pfQ2").value.trim(),
+        q3_action: $("pfQ3").value.trim(), q4_expected: $("pfQ4").value.trim(), q5_result: $("pfQ5").value.trim(),
+        mcp_source: "团队在线录入（本地持久化）", is_custom: true,
+      };
+      const seededIds = new Set((state.raw?.optimization_tracker?.seeded_projects || []).map((x) => x.id));
+      if (id && seededIds.has(id)) {
+        state.customProjects.overrides = state.customProjects.overrides || {};
+        state.customProjects.overrides[id] = { ...item, is_custom: false };
+      } else if (id) {
+        const idx = (state.customProjects.added || []).findIndex((x) => x.id === id);
+        if (idx >= 0) state.customProjects.added[idx] = item;
+        else state.customProjects.added.unshift(item);
+      } else {
+        state.customProjects.added = state.customProjects.added || [];
+        state.customProjects.added.unshift(item);
+      }
+      saveProjectsStore();
+      $("projectDrawer").classList.add("hidden");
+      renderHeaderMeta();
+      renderCurrentTab();
+      showToast("优化项目与复盘五问已保存至品牌经验库");
+    });
+
+    $("btnOpenSettings").addEventListener("click", openSettingsDrawer);
+    $("btnCloseSettings").addEventListener("click", () => $("settingsDrawer").classList.add("hidden"));
+    $("btnExportMd").addEventListener("click", exportMarkdownBrief);
+    $("btnThemeToggle").addEventListener("click", () => setTheme(getTheme() === "dark" ? "light" : "dark"));
+    $("btnRefreshView").addEventListener("click", () => { renderHeaderMeta(); renderCurrentTab(); showToast("已按当前 PT 日期窗口刷新视图"); });
+    $("btnLogout").addEventListener("click", () => {
+      try { localStorage.removeItem(SESSION_KEY); sessionStorage.removeItem(SESSION_KEY); } catch {}
+      location.reload();
     });
   }
 
   async function init() {
+    loadLocalStores();
+    bindGlobalEvents();
+    startPtClock();
     try {
       const savedTheme = localStorage.getItem(THEME_KEY);
-      if (savedTheme === "dark" || savedTheme === "light") setTheme(savedTheme);
+      if (savedTheme) setTheme(savedTheme);
     } catch {}
-    loadLocalPrefs();
-    bindEvents();
 
+    let savedPw = null;
     try {
-      const raw = localStorage.getItem(SESSION_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (parsed && parsed.pw && (!parsed.exp || parsed.exp > Date.now())) {
-          const data = await fetchAndDecrypt(parsed.pw);
-          state.raw = data;
-          state.passphrase = parsed.pw;
-          showAppShell();
-          renderHeaderMeta();
-          renderCurrentTab();
-          return;
-        }
-      }
-    } catch {
-      try { localStorage.removeItem(SESSION_KEY); } catch {}
+      const raw = JSON.parse(localStorage.getItem(SESSION_KEY) || "null");
+      if (raw && raw.p && raw.exp > Date.now()) savedPw = raw.p;
+    } catch {}
+    if (!savedPw) {
+      try { savedPw = sessionStorage.getItem(SESSION_KEY); } catch {}
     }
-    showAuthGate();
+    if (savedPw) {
+      try {
+        await unlockWithPassphrase(savedPw, true);
+        return;
+      } catch {}
+    }
+    $("authOverlay").classList.remove("hidden");
   }
 
-  init();
+  document.addEventListener("DOMContentLoaded", init);
 })();
