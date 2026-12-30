@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="robots" content="noindex, nofollow" />
   <title>DELLA &amp; BELLEZE 双品牌独立站高管决策看板</title>
-  <meta name="description" content="DELLA 与 BELLEZE 双品牌 Shopify DTC 经营核心指标、广告后贡献利润、综合 MER、月底预测、7因子波动归因与团队异常预警中心" />
-  <link rel="stylesheet" href="./static/css/style.css?v=20261230v2b" />
+  <meta name="description" content="DELLA 与 BELLEZE 双品牌 Shopify DTC 经营核心指标、商品经营策略矩阵、DELLA 选型行为分析与团队优化项目复盘经验库" />
+  <link rel="stylesheet" href="./static/css/style.css?v=20261230v3b" />
 </head>
 <body>
   <!-- Auth Gate Overlay -->
@@ -16,7 +16,7 @@
         <div class="brand-mark">D·B</div>
         <div>
           <h1 class="auth-title">DELLA &amp; BELLEZE 经营决策看板</h1>
-          <p class="auth-sub">双品牌 DTC · 利润 / MER / 预测 / 归因 / 预警中心</p>
+          <p class="auth-sub">双品牌 DTC · 核心指标 / 商品矩阵 / 选型行为 / 优化经验库</p>
         </div>
       </div>
       <form id="loginForm">
@@ -56,7 +56,6 @@
         </div>
 
         <div class="topbar-right">
-          <!-- Brand Switcher -->
           <div class="brand-segmented" id="brandSwitcher" role="group" aria-label="品牌切换">
             <button class="brand-btn active" data-brand="ALL">双品牌合并</button>
             <button class="brand-btn" data-brand="DELLA">DELLA</button>
@@ -81,10 +80,15 @@
           经营决策首屏
           <span id="navAlertBadge" class="nav-badge hidden">0</span>
         </button>
+        <button class="nav-tab" data-tab="products">商品经营矩阵</button>
         <button class="nav-tab" data-tab="ads">广告与归因</button>
         <button class="nav-tab" data-tab="funnel">漏斗与结账健康</button>
         <button class="nav-tab" data-tab="seo">SEO 自然搜索</button>
-        <button class="nav-tab" data-tab="products">商品 · 库存 · 利润</button>
+        <button class="nav-tab" data-tab="selection">DELLA 选型行为</button>
+        <button class="nav-tab" data-tab="tracker">
+          优化项目追踪
+          <span id="navTrackerBadge" class="nav-badge nav-badge-info hidden">0</span>
+        </button>
       </div>
     </nav>
 
@@ -102,10 +106,12 @@
 
       <!-- Tab Content Views -->
       <section id="tab-overview" class="tab-view"></section>
+      <section id="tab-products" class="tab-view hidden"></section>
       <section id="tab-ads" class="tab-view hidden"></section>
       <section id="tab-funnel" class="tab-view hidden"></section>
       <section id="tab-seo" class="tab-view hidden"></section>
-      <section id="tab-products" class="tab-view hidden"></section>
+      <section id="tab-selection" class="tab-view hidden"></section>
+      <section id="tab-tracker" class="tab-view hidden"></section>
     </main>
   </div>
 
@@ -138,6 +144,128 @@
     </div>
   </div>
 
+  <!-- Optimization Project Editor Drawer (5-Question Playbook) -->
+  <div id="projectDrawer" class="drawer-backdrop hidden">
+    <div class="drawer-panel" style="max-width:620px;">
+      <div class="drawer-header">
+        <div>
+          <h3 class="panel-title" id="projectDrawerTitle" style="margin:0;">录入优化项目与复盘五问</h3>
+          <div class="panel-sub">记录测试周期、样本量、对照组、同期促销背景与复盘五问，沉淀品牌优化经验库</div>
+        </div>
+        <button id="btnCloseProject" class="btn btn-ghost btn-sm">关闭 ✕</button>
+      </div>
+      <div class="drawer-body">
+        <form id="projectForm">
+          <input type="hidden" id="pfId" />
+          <div class="drawer-section">
+            <h4>基础信息与指标变化</h4>
+            <div class="form-grid">
+              <div>
+                <label class="field-label" for="pfBrand">品牌</label>
+                <select id="pfBrand" class="input">
+                  <option value="DELLA">DELLA</option>
+                  <option value="BELLEZE">BELLEZE</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="pfRole">岗位角色</label>
+                <select id="pfRole" class="input">
+                  <option value="广告">广告</option>
+                  <option value="运营">运营</option>
+                  <option value="SEO">SEO</option>
+                </select>
+              </div>
+              <div>
+                <label class="field-label" for="pfOwner">负责人</label>
+                <input id="pfOwner" class="input" placeholder="如：Claudia / 运营 A / SEO B" required />
+              </div>
+              <div>
+                <label class="field-label" for="pfStatus">当前状态</label>
+                <select id="pfStatus" class="input">
+                  <option value="待验证">待验证</option>
+                  <option value="观察中">观察中</option>
+                  <option value="有效">有效</option>
+                  <option value="无效/回滚">无效/回滚</option>
+                </select>
+              </div>
+            </div>
+            <div style="margin-top:10px;">
+              <label class="field-label" for="pfProject">优化项目名称</label>
+              <input id="pfProject" class="input" placeholder="如：重构多联商品首屏选型模块 / 调整 PMax 商品分组" required />
+            </div>
+            <div class="form-grid" style="margin-top:10px;grid-template-columns:repeat(3,minmax(0,1fr));">
+              <div>
+                <label class="field-label" for="pfBefore">优化前指标</label>
+                <input id="pfBefore" class="input" placeholder="如：CVR 1.5%" required />
+              </div>
+              <div>
+                <label class="field-label" for="pfAfter">优化后指标</label>
+                <input id="pfAfter" class="input" placeholder="如：CVR 2.1%" required />
+              </div>
+              <div>
+                <label class="field-label" for="pfImpact">效果变化</label>
+                <input id="pfImpact" class="input" placeholder="如：+40% / +0.6pp" required />
+              </div>
+            </div>
+          </div>
+
+          <div class="drawer-section">
+            <h4>防自然波动误判 · 实验严谨性四要素</h4>
+            <div class="form-grid">
+              <div>
+                <label class="field-label" for="pfWindow">测试周期</label>
+                <input id="pfWindow" class="input" placeholder="如：2026-12-15 ~ 12-28 (14天)" required />
+              </div>
+              <div>
+                <label class="field-label" for="pfSample">样本量</label>
+                <input id="pfSample" class="input" placeholder="如：8,500 会话 / 120 订单 / $4,200花费" required />
+              </div>
+              <div>
+                <label class="field-label" for="pfControl">对照组设定</label>
+                <input id="pfControl" class="input" placeholder="如：同期未改动商品页或同账户品牌系列" required />
+              </div>
+              <div>
+                <label class="field-label" for="pfPromo">同期促销变化</label>
+                <input id="pfPromo" class="input" placeholder="如：无大促 / Holiday Sale 期间已剔除峰值日" required />
+              </div>
+            </div>
+          </div>
+
+          <div class="drawer-section">
+            <h4>团队复盘五问（必填 · 沉淀品牌优化经验库）</h4>
+            <div class="form-stack">
+              <div>
+                <label class="field-label" for="pfQ1">1. 你发现了什么问题？</label>
+                <textarea id="pfQ1" class="input textarea" rows="2" placeholder="描述具体的数据异常或用户痛点..." required></textarea>
+              </div>
+              <div>
+                <label class="field-label" for="pfQ2">2. 这个问题影响了多少业务？</label>
+                <textarea id="pfQ2" class="input textarea" rows="2" placeholder="量化受影响的销售额、广告花费、转化或利润规模..." required></textarea>
+              </div>
+              <div>
+                <label class="field-label" for="pfQ3">3. 你采取了什么措施？</label>
+                <textarea id="pfQ3" class="input textarea" rows="2" placeholder="说明具体改动内容、上线时间与执行范围..." required></textarea>
+              </div>
+              <div>
+                <label class="field-label" for="pfQ4">4. 你预期改善多少？</label>
+                <textarea id="pfQ4" class="input textarea" rows="2" placeholder="明确改动前设定的目标提升幅度与验收标准..." required></textarea>
+              </div>
+              <div>
+                <label class="field-label" for="pfQ5">5. 最终验证结果如何？</label>
+                <textarea id="pfQ5" class="input textarea" rows="2" placeholder="结合样本量、对照组和促销排除后的真实结论及可复用经验..." required></textarea>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex; gap:10px; flex-wrap:wrap;">
+            <button type="submit" class="btn btn-primary">保存至优化经验库</button>
+            <button type="button" id="btnCancelProject" class="btn">取消</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
   <!-- Source Health & Methodology Drawer -->
   <div id="settingsDrawer" class="drawer-backdrop hidden">
     <div class="drawer-panel">
@@ -164,7 +292,7 @@
   <div id="toast" class="toast hidden"></div>
 
   <script src="./static/vendor/echarts.min.js"></script>
-  <script>window.__STATIC_PAGES_CONFIG__ = {"dataFile": "./data/dashboard_dual_v2.enc.json", "buildId": "2026-12-30-v2b"};</script>
-  <script src="./static/js/app.js?v=20261230v2b"></script>
+  <script>window.__STATIC_PAGES_CONFIG__ = {"dataFile": "./data/dashboard_dual_v2.enc.json", "buildId": "2026-12-30-v3b"};</script>
+  <script src="./static/js/app.js?v=20261230v3b"></script>
 </body>
 </html>
